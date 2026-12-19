@@ -1,7 +1,7 @@
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import type { Api, Model, ThinkingLevel } from "@earendil-works/pi-ai";
 import { DEFAULT_KIMI_CODE_CONFIG, type KimiResolvedModelConfig } from "../src/config.ts";
+import type { ThinkingLevel } from "../src/native-types.ts";
 import {
   applyInlineMediaBudget,
   applyKimiPayloadMutations,
@@ -12,14 +12,6 @@ import {
   resolveReasoningForLevel,
   uploadKimiFile,
 } from "../src/payload.ts";
-import {
-  filterEmptyResponseStream,
-  mergeKimiRequestHeaders,
-  overrideStreamSimpleForTests,
-  resolveKimiApiKey,
-  setStoreResolvedKimiConfig,
-  streamSimpleKimi,
-} from "../src/stream.ts";
 
 const defaultModelConfig: KimiResolvedModelConfig = { ...DEFAULT_KIMI_CODE_CONFIG.model };
 
@@ -246,6 +238,35 @@ describe("applyKimiPayloadMutations", () => {
     const filtersProperties = properties.filters.properties as Record<string, JsonRecord>;
     assert.equal(filtersProperties.tag.type, "string");
     assert.equal(properties.choice.type, undefined);
+  });
+
+  it("gates $defs/$ref schema dedup away from the Anthropic wire", async () => {
+    const makeTools = () => {
+      const repeated = {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          value: { type: "integer" },
+          extra: { type: "string", description: "x".repeat(200) },
+        },
+      };
+      const properties: Record<string, unknown> = {};
+      for (let i = 0; i < 200; i++) {
+        properties[`p${i}`] = structuredClone(repeated);
+      }
+      const parameters = { type: "object", properties };
+      return [{ type: "function", function: { name: "big", parameters } }];
+    };
+
+    const anthropicPayload: JsonRecord = { messages: [], tools: makeTools() };
+    await applyKimiPayloadMutations(anthropicPayload, baseCtx({ api: "anthropic-messages" }));
+    const anthropicFn = (anthropicPayload.tools as JsonRecord[])[0].function as JsonRecord;
+    assert.equal((anthropicFn.parameters as JsonRecord).$defs, undefined);
+
+    const openaiPayload: JsonRecord = { messages: [], tools: makeTools() };
+    await applyKimiPayloadMutations(openaiPayload, baseCtx({ api: "openai-completions" }));
+    const openaiFn = (openaiPayload.tools as JsonRecord[])[0].function as JsonRecord;
+    assert.ok((openaiFn.parameters as JsonRecord).$defs);
   });
 
   it("uploads inline base64 images in anthropic payloads and rewrites source type to 'url'", async () => {
@@ -1091,6 +1112,74 @@ describe("applyInlineMediaBudget (upstream #3784)", () => {
     assert.equal(changed, false);
     assert.deepEqual((payload.messages as JsonRecord[])[0].content, originalContent);
   });
+
+  it("drops oldest inline Responses images in message content and function_call_output", () => {
+    const payload: JsonRecord = {
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: "first" },
+            { type: "input_image", detail: "auto", image_url: dataUrl(40) },
+          ],
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: [
+            { type: "input_text", text: "tool shot" },
+            { type: "input_image", image_url: dataUrl(40) },
+          ],
+        },
+        {
+          role: "user",
+          content: [{ type: "input_image", image_url: dataUrl(40) }],
+        },
+      ],
+    };
+
+    const changed = applyInlineMediaBudget(payload, "openai-responses", 150, 100);
+
+    assert.equal(changed, true);
+    const input = payload.input as JsonRecord[];
+    const userParts = input[0].content as JsonRecord[];
+    const outputParts = input[1].output as JsonRecord[];
+    const lastParts = input[2].content as JsonRecord[];
+    assert.deepEqual(userParts[1], {
+      type: "input_text",
+      text: "[image omitted: dropped to fit the request media budget]",
+    });
+    assert.deepEqual(outputParts[1], userParts[1]);
+    assert.equal(userParts[0].type, "input_text");
+    assert.equal(outputParts[0].type, "input_text");
+    assert.equal(lastParts[0].type, "input_image");
+  });
+
+  it("deduplicates repeated Responses inline images and ignores ms:// references", () => {
+    const shared = dataUrl(60);
+    const unique = dataUrl(30);
+    const payload: JsonRecord = {
+      input: [
+        { role: "user", content: [{ type: "input_image", image_url: shared }] },
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: [{ type: "input_image", image_url: shared }],
+        },
+        { role: "user", content: [{ type: "input_image", image_url: unique }] },
+        { role: "user", content: [{ type: "input_image", image_url: "ms://already" }] },
+      ],
+    };
+
+    const changed = applyInlineMediaBudget(payload, "openai-responses", 100, 60);
+
+    assert.equal(changed, true);
+    const input = payload.input as JsonRecord[];
+    assert.equal((input[0].content as JsonRecord[])[0].type, "input_text");
+    assert.equal((input[1].output as JsonRecord[])[0].type, "input_text");
+    assert.equal((input[2].content as JsonRecord[])[0].type, "input_image");
+    assert.equal((input[3].content as JsonRecord[])[0].image_url, "ms://already");
+  });
 });
 
 describe("openai-responses payload", () => {
@@ -1282,22 +1371,126 @@ describe("openai-responses payload", () => {
     assert.equal(payload.max_output_tokens, 32000);
   });
 
-  it("does not upload inline images on the Responses path", async () => {
-    let calls = 0;
-    const upload = async () => {
-      calls += 1;
-      return "ms://should-not-upload";
+  it("uploads inline base64 images in Responses message content and preserves part fields", async () => {
+    const calls: Array<{ mimeType: string; data: string }> = [];
+    const upload = async (mimeType: string, data: string) => {
+      calls.push({ mimeType, data });
+      return "ms://resp-img";
     };
     const payload: JsonRecord = {
       input: [
         {
           role: "user",
-          content: [{ type: "input_image", image_url: "data:image/png;base64,AAAA" }],
+          content: [
+            { type: "input_text", text: "what is in this screenshot?" },
+            { type: "input_image", detail: "auto", image_url: "data:image/png;base64,AAAA" },
+          ],
         },
       ],
     };
+
     await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-responses", upload }));
+
+    assert.deepEqual(calls, [{ mimeType: "image/png", data: "AAAA" }]);
+    const parts = (payload.input as JsonRecord[])[0].content as JsonRecord[];
+    assert.deepEqual(parts[1], {
+      type: "input_image",
+      detail: "auto",
+      image_url: "ms://resp-img",
+    });
+  });
+
+  it("uploads inline base64 images nested in Responses function_call_output", async () => {
+    const calls: string[] = [];
+    const upload = async (_mimeType: string, data: string) => {
+      calls.push(data);
+      return "ms://resp-tool-img";
+    };
+    const payload: JsonRecord = {
+      input: [
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: [
+            { type: "input_text", text: "screenshot" },
+            { type: "input_image", image_url: "data:image/png;base64,BBBB" },
+          ],
+        },
+      ],
+    };
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-responses", upload }));
+
+    assert.deepEqual(calls, ["BBBB"]);
+    const output = (payload.input as JsonRecord[])[0].output as JsonRecord[];
+    assert.deepEqual(output[1], { type: "input_image", image_url: "ms://resp-tool-img" });
+  });
+
+  it("leaves Responses ms:// references, remote URLs, and non-media parts untouched", async () => {
+    let calls = 0;
+    const upload = async () => {
+      calls += 1;
+      return "ms://never";
+    };
+    const payload: JsonRecord = {
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_image", image_url: "ms://already-uploaded" },
+            { type: "input_image", image_url: "https://example.com/pic.png" },
+            {
+              type: "input_file",
+              filename: "a.pdf",
+              file_data: "data:application/pdf;base64,AAAA",
+            },
+          ],
+        },
+      ],
+    };
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-responses", upload }));
+
     assert.equal(calls, 0);
+    assert.deepEqual((payload.input as JsonRecord[])[0].content, [
+      { type: "input_image", image_url: "ms://already-uploaded" },
+      { type: "input_image", image_url: "https://example.com/pic.png" },
+      { type: "input_file", filename: "a.pdf", file_data: "data:application/pdf;base64,AAAA" },
+    ]);
+  });
+
+  it("reuses cached Responses uploads within a scope and re-uploads across scopes", async () => {
+    let invocations = 0;
+    const upload = async () => `ms://resp-${++invocations}`;
+    const makePayload = (): JsonRecord => ({
+      input: [
+        {
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,SCOPED" }],
+        },
+      ],
+    });
+
+    await applyKimiPayloadMutations(
+      makePayload(),
+      baseCtx({ api: "openai-responses", upload, uploadCacheScope: "account-a" }),
+    );
+    const second = makePayload();
+    await applyKimiPayloadMutations(
+      second,
+      baseCtx({ api: "openai-responses", upload, uploadCacheScope: "account-a" }),
+    );
+    const third = makePayload();
+    await applyKimiPayloadMutations(
+      third,
+      baseCtx({ api: "openai-responses", upload, uploadCacheScope: "account-b" }),
+    );
+
+    assert.equal(invocations, 2);
+    const urlOf = (p: JsonRecord) =>
+      ((p.input as JsonRecord[])[0].content as JsonRecord[])[0].image_url;
+    assert.equal(urlOf(second), "ms://resp-1");
+    assert.equal(urlOf(third), "ms://resp-2");
   });
 
   it("omits temperature unless explicitly configured", async () => {
@@ -1467,6 +1660,72 @@ describe("uploadKimiFile", () => {
     assert.equal(result, null);
     assert.equal(refreshCalls, 0);
   });
+
+  it("targets the injected baseUrl when uploading files", async () => {
+    let requestedUrl: string | undefined;
+    const fakeFetch: typeof fetch = async (url) => {
+      requestedUrl = String(url);
+      return fileResponse("region-file");
+    };
+
+    const result = await uploadKimiFile("token", "image/png", PNG_BASE64, 0, {
+      fetch: fakeFetch,
+      baseUrl: "https://api.kimi.ai/coding/",
+    });
+
+    assert.equal(result, "ms://region-file");
+    assert.equal(requestedUrl, "https://api.kimi.ai/coding/v1/files");
+  });
+
+  it("returns null on 401 when no refresh hook is injected", async () => {
+    let fetchCalls = 0;
+    const fakeFetch: typeof fetch = async () => {
+      fetchCalls++;
+      return unauthorizedResponse();
+    };
+
+    const result = await uploadKimiFile("old-token", "image/png", PNG_BASE64, 0, {
+      fetch: fakeFetch,
+    });
+
+    assert.equal(result, null);
+    assert.equal(fetchCalls, 1);
+  });
+
+  it("sends caller-provided headers and reads KIMI_CODE_DEBUG from the injected env", async () => {
+    let seenHeaders: Record<string, string> | undefined;
+    const fakeFetch: typeof fetch = async (_url, init) => {
+      seenHeaders = init?.headers as Record<string, string>;
+      return fileResponse("hdr-file");
+    };
+
+    const logs: string[] = [];
+    const originalLog = console.log;
+    const originalDebug = process.env.KIMI_CODE_DEBUG;
+    console.log = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+    delete process.env.KIMI_CODE_DEBUG;
+    try {
+      const result = await uploadKimiFile("token", "image/png", PNG_BASE64, 0, {
+        fetch: fakeFetch,
+        env: { KIMI_CODE_DEBUG: "1" },
+        headers: { "X-Team": "alpha", "User-Agent": "custom-ua" },
+      });
+      assert.equal(result, "ms://hdr-file");
+    } finally {
+      console.log = originalLog;
+      if (originalDebug === undefined) delete process.env.KIMI_CODE_DEBUG;
+      else process.env.KIMI_CODE_DEBUG = originalDebug;
+    }
+
+    // Caller headers win over the provider identity set, but never over the
+    // Bearer authorization.
+    assert.equal(seenHeaders?.["X-Team"], "alpha");
+    assert.equal(seenHeaders?.["User-Agent"], "custom-ua");
+    assert.equal(seenHeaders?.Authorization, "Bearer token");
+    // The debug line fired from the injected env even though the global one
+    // had no KIMI_CODE_DEBUG.
+    assert.ok(logs.some((line) => line.includes("Uploading upload.png")));
+  });
 });
 
 describe("resolveReasoningForLevel", () => {
@@ -1491,218 +1750,5 @@ describe("resolveReasoningForLevel", () => {
 
   it("returns undefined for unknown reasoning levels", () => {
     assert.equal(resolveReasoningForLevel("unknown", defaultModelConfig), undefined);
-  });
-});
-
-describe("resolveKimiApiKey", () => {
-  it("resolves explicit pi env syntax when old pi passes it through literally", () => {
-    const original = process.env.KIMI_API_KEY;
-    try {
-      process.env.KIMI_API_KEY = "env-key";
-
-      assert.equal(resolveKimiApiKey("$KIMI_API_KEY"), "env-key");
-      assert.equal(resolveKimiApiKey("${KIMI_API_KEY}"), "env-key");
-    } finally {
-      if (original === undefined) delete process.env.KIMI_API_KEY;
-      else process.env.KIMI_API_KEY = original;
-    }
-  });
-
-  it("preserves resolved OAuth and API keys", () => {
-    assert.equal(resolveKimiApiKey("oauth-token"), "oauth-token");
-    assert.equal(resolveKimiApiKey("sk-api-key"), "sk-api-key");
-  });
-});
-
-describe("mergeKimiRequestHeaders", () => {
-  it("adds Kimi identity headers while preserving caller overrides", () => {
-    const headers = mergeKimiRequestHeaders({ "User-Agent": "custom-agent", "X-Custom": "yes" });
-
-    assert.equal(headers["User-Agent"], "custom-agent");
-    assert.equal(headers["X-Msh-Platform"], "pi");
-    assert.equal(headers["X-Custom"], "yes");
-  });
-});
-
-async function collectAsyncIterable<T>(iterable: AsyncIterable<T>): Promise<T[]> {
-  const out: T[] = [];
-  for await (const item of iterable) out.push(item);
-  return out;
-}
-
-describe("streamSimpleKimi", () => {
-  const streamModel = (overrides: Partial<Model<Api>> = {}): Model<Api> =>
-    ({
-      id: "kimi-for-coding-highspeed",
-      name: "Kimi for Coding High Speed",
-      api: "anthropic-messages",
-      provider: "kimi-coding",
-      baseUrl: "https://example.invalid",
-      reasoning: true,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 262144,
-      maxTokens: 32000,
-      ...overrides,
-    }) as Model<Api>;
-
-  const capturePayload = async (model: Model<Api>): Promise<JsonRecord> => {
-    let captured: JsonRecord | undefined;
-    const stream = streamSimpleKimi(
-      model,
-      { messages: [] },
-      {
-        apiKey: "test-key",
-        reasoning: "high",
-        onPayload: (payload) => {
-          captured = payload as JsonRecord;
-          throw new Error("payload captured");
-        },
-      },
-    );
-    await collectAsyncIterable(stream);
-    assert.ok(captured);
-    return captured;
-  };
-
-  it("uses the selected model's disabled reasoning capability at request time", async () => {
-    setStoreResolvedKimiConfig({
-      model: { ...defaultModelConfig, reasoning: true, supportsThinkingType: "only" },
-      protocol: "anthropic",
-      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
-    });
-
-    const payload = await capturePayload(streamModel({ reasoning: false }));
-
-    assert.equal(payload.thinking, undefined);
-  });
-
-  it("uses the selected model's thinking capability instead of the standard model's", async () => {
-    setStoreResolvedKimiConfig({
-      model: { ...defaultModelConfig, reasoning: false, supportsThinkingType: "no" },
-      protocol: "anthropic",
-      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
-    });
-    const model = streamModel() as Model<Api> & { supportsThinkingType?: "only" };
-    model.supportsThinkingType = "only";
-
-    const payload = await capturePayload(model);
-
-    // pi-ai >=0.82 + the compat.forceAdaptiveThinking flag streamSimpleKimi
-    // sets on the anthropic runtime model: enabled thinking arrives (and is
-    // kept) in the adaptive shape rather than {type:"enabled", keep}.
-    assert.equal((payload.thinking as JsonRecord).type, "adaptive");
-  });
-
-  it("suppresses prompt_cache_retention on the responses wire", async () => {
-    setStoreResolvedKimiConfig({
-      model: defaultModelConfig,
-      protocol: "responses",
-      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
-    });
-
-    const payload = await capturePayload(
-      streamModel({
-        api: "openai-responses" as Api,
-        reasoning: true,
-      }),
-    );
-
-    assert.equal(payload.prompt_cache_retention, undefined);
-    assert.equal(payload.store, false);
-    assert.equal(payload.thinking, undefined);
-  });
-
-  it("surfaces a missing pi-ai stream entry point as a stream error event", async () => {
-    // pi <=0.79 has no responses entry point at all; selecting the protocol
-    // there must fail as a stream error event, not an unhandled rejection.
-    setStoreResolvedKimiConfig({
-      model: defaultModelConfig,
-      protocol: "responses",
-      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
-    });
-    const restore = overrideStreamSimpleForTests("responses", undefined);
-    try {
-      const events = await collectAsyncIterable(
-        streamSimpleKimi(streamModel(), { messages: [] }, { apiKey: "test-key" }),
-      );
-      const error = events.find((event) => event.type === "error");
-      assert.ok(error, "expected an error event");
-      assert.match(
-        (error as { error?: { errorMessage?: string } }).error?.errorMessage ?? "",
-        /no streamSimple entry point/,
-      );
-    } finally {
-      restore();
-    }
-  });
-});
-
-describe("filterEmptyResponseStream", () => {
-  it("suppresses Kimi empty-response text blocks and cleans the final message", async () => {
-    const events = [
-      { type: "text_start", contentIndex: 0 },
-      { type: "text_delta", contentIndex: 0, delta: "(Empty response:" },
-      {
-        type: "text_end",
-        contentIndex: 0,
-        content: "(Empty response: {'content': [{'type': 'thinking'}]})",
-      },
-      {
-        type: "done",
-        message: {
-          content: [
-            { type: "text", text: "(Empty response: {'content': []})" },
-            { type: "tool_use", id: "tool-1" },
-          ],
-        },
-      },
-    ];
-
-    const out = await collectAsyncIterable(filterEmptyResponseStream(events as never));
-
-    assert.deepEqual(
-      out.map((event) => (event as { type: string }).type),
-      ["done"],
-    );
-    const done = out[0] as { message: { content: unknown[] } };
-    assert.deepEqual(done.message.content, [{ type: "tool_use", id: "tool-1" }]);
-  });
-
-  it("passes normal text blocks through unchanged", async () => {
-    const events = [
-      { type: "text_start", contentIndex: 0 },
-      { type: "text_delta", contentIndex: 0, delta: "hello" },
-      { type: "text_end", contentIndex: 0, content: "hello" },
-    ];
-
-    const out = await collectAsyncIterable(filterEmptyResponseStream(events as never));
-
-    assert.deepEqual(out, events);
-  });
-
-  it("flushes normal text before text_end so answer text streams", async () => {
-    let releaseTextEnd: (() => void) | undefined;
-    const textEndReady = new Promise<void>((resolve) => {
-      releaseTextEnd = resolve;
-    });
-    const events = [
-      { type: "text_start", contentIndex: 0 },
-      { type: "text_delta", contentIndex: 0, delta: "hello" },
-      { type: "text_end", contentIndex: 0, content: "hello" },
-    ];
-    async function* upstream() {
-      yield events[0];
-      yield events[1];
-      await textEndReady;
-      yield events[2];
-    }
-
-    const iterator = filterEmptyResponseStream(upstream() as never)[Symbol.asyncIterator]();
-    assert.deepEqual(await iterator.next(), { value: events[0], done: false });
-    assert.deepEqual(await iterator.next(), { value: events[1], done: false });
-    releaseTextEnd?.();
-    assert.deepEqual(await iterator.next(), { value: events[2], done: false });
-    assert.deepEqual(await iterator.next(), { value: undefined, done: true });
   });
 });

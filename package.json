@@ -1,7 +1,7 @@
 {
-  "name": "pi-provider-kimi-code",
-  "version": "0.6.14",
-  "description": "Kimi Code models (K3, K2.8, HighSpeed) in Pi: OAuth shared login with kimi-code CLI, file uploads, and Kimi-native tools",
+  "name": "magpie-provider-kimi-code",
+  "version": "0.1.0",
+  "description": "Native Magpie provider plugin for Kimi Code — OAuth shared login, Responses API, and Kimi-native request shaping",
   "keywords": [
     "ai-provider",
     "coding-agent",
@@ -19,30 +19,29 @@
     "kimi-k3",
     "llm",
     "llm-provider",
+    "magpie",
+    "magpie-provider",
     "moonshot",
     "moonshotai",
     "oauth",
-    "pi",
-    "pi-coding-agent",
-    "pi-extension",
-    "pi-package",
-    "pi-provider"
+    "opencode",
+    "opencode-provider"
   ],
   "bugs": {
-    "url": "https://github.com/Leechael/pi-provider-kimi-code/issues"
+    "url": "https://github.com/G0-0000/magpie-provider-kimi-code/issues"
   },
   "license": "MIT",
-  "author": "Leechael",
+  "author": "G0-0000",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Leechael/pi-provider-kimi-code"
+    "url": "https://github.com/G0-0000/magpie-provider-kimi-code"
   },
   "files": [
     "index.ts",
     "src",
     "package.json",
     "README.md",
-    "CHANGELOG.md"
+    "LICENSE"
   ],
   "type": "module",
   "scripts": {
@@ -56,13 +55,9 @@
     "pre-commit": "prek run"
   },
   "dependencies": {
-    "@earendil-works/pi-schema": "^1.5.0",
     "proper-lockfile": "^4.1.2"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^1.5.0",
-    "@earendil-works/pi-coding-agent": "^1.5.0",
-    "@earendil-works/pi-tui": "^1.5.0",
     "@j178/prek": "^0.5.10",
     "@types/node": "^24.19.2",
     "@types/proper-lockfile": "^4.1.4",
@@ -70,14 +65,12 @@
     "oxlint": "^1.92.0",
     "typescript": "^5.9.0"
   },
-  "peerDependencies": {
-    "@earendil-works/pi-ai": ">=1.5.0",
-    "@earendil-works/pi-coding-agent": ">=1.5.0",
-    "@earendil-works/pi-tui": ">=1.5.0"
-  },
-  "pi": {
-    "extensions": [
-      "./index.ts"
-    ]
+  "magpie": {
+    "name": "Kimi Code",
+    "summary": "Kimi Code models (K3, K2.8, HighSpeed) with OAuth shared login with the kimi-code CLI, Kimi Files API uploads, and mainland-cn/global region switching.",
+    "options": {
+      "protocol": "responses",
+      "region": "auto"
+    }
   }
 }

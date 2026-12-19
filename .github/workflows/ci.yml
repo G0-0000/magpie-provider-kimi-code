@@ -14,12 +14,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        pi-version:
-          - 1.5.0
-    name: test (pi ${{ matrix.pi-version }})
+    name: test
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -32,13 +27,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Install matrix Pi packages
-        run: |
-          npm install --no-save --package-lock=false \
-            @earendil-works/pi-ai@${{ matrix.pi-version }} \
-            @earendil-works/pi-coding-agent@${{ matrix.pi-version }} \
-            @earendil-works/pi-tui@${{ matrix.pi-version }}
 
       - name: Test with coverage
         id: coverage
@@ -90,7 +78,6 @@ jobs:
         run: npm run format:check
 
       - name: Package size
-        if: matrix.pi-version == '1.5.0'
         id: package
         shell: bash
         run: |
@@ -118,12 +105,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Comment coverage and package size
-        if: always() && matrix.pi-version == '1.5.0' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            const marker = '<!-- pi-provider-kimi-code-ci-summary -->';
+            const marker = '<!-- magpie-provider-kimi-code-ci-summary -->';
             const coverage = `${{ steps.coverage.outputs.summary || 'Coverage summary unavailable.' }}`;
             const packageSize = `${{ steps.package.outputs.summary || 'Package size unavailable.' }}`;
             const body = [

@@ -1,22 +1,22 @@
 name: Bug Report
-description: Report a bug with pi-provider-kimi-code
+description: Report a bug with magpie-provider-kimi-code
 labels: ["bug"]
 body:
   - type: input
     id: provider-version
     attributes:
       label: Provider version
-      description: "Run `/kimi-settings` and copy the version shown in the title, e.g. `0.6.0`."
-      placeholder: "0.6.0"
+      description: "The plugin version, e.g. from `npm list magpie-provider-kimi-code` or the version shown by `magpie plugin list`."
+      placeholder: "0.6.14"
     validations:
       required: true
 
   - type: input
-    id: pi-version
+    id: magpie-version
     attributes:
-      label: Pi version
-      description: "Run `pi --version` in your terminal."
-      placeholder: "0.79.3"
+      label: Magpie version
+      description: "Run `magpie --version` in your terminal."
+      placeholder: "0.1.0"
     validations:
       required: true
 
@@ -25,8 +25,8 @@ body:
     attributes:
       label: Auth method
       options:
-        - API key (KIMI_API_KEY)
-        - OAuth (/login kimi-coding)
+        - API key (entered at `magpie plugin login`)
+        - OAuth (`magpie plugin login kimi-coding`)
     validations:
       required: true
 
@@ -56,7 +56,7 @@ body:
       label: Steps to reproduce
       description: Minimal steps to trigger the bug.
       placeholder: |
-        1. Start Pi with `pi -e path/to/extension`
+        1. Add the plugin with `magpie plugin add npm:magpie-provider-kimi-code`
         2. Send "hello"
         3. See error
     validations:
@@ -68,5 +68,5 @@ body:
       label: Environment details
       description: "Any relevant env vars (names only, not values), Node.js version, or other context."
       placeholder: |
-        Node.js: v22.0.0
+        Node.js: v24.0.0
         KIMI_MODEL_* env vars: none

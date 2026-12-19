@@ -24,7 +24,7 @@ export function improveKimiErrorMessage(message: string): string {
   return (
     "Kimi Code quota exhausted (HTTP 429, exceeded_current_quota_error). " +
     "This is a hard quota limit, not a transient rate limit — retrying will " +
-    "keep failing until the quota window resets. Run /kimi-settings to check " +
+    "keep failing until the quota window resets. Run magpie quota to check " +
     "your current usage. " +
     `Original error: ${message}`
   );

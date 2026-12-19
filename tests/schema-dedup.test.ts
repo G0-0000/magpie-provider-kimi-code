@@ -17,14 +17,7 @@ function jsonSize(v: unknown): number {
 }
 
 function loadCorpus(): CorpusTool[] {
-  const path = join(
-    import.meta.dirname,
-    "..",
-    "scripts",
-    "kimi-compat",
-    "corpus",
-    "all-tools.json",
-  );
+  const path = join(import.meta.dirname, "fixtures", "all-tools.json");
   return JSON.parse(readFileSync(path, "utf8"));
 }
 

@@ -2,8 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
-import { PROVIDER_VERSION } from "../src/constants.ts";
-import { VERSION as PI_VERSION } from "@earendil-works/pi-coding-agent";
+import { KIMI_CODE_CLI_VERSION, KIMI_PLATFORM } from "../src/constants.ts";
 import {
   asciiHeaderValue,
   computeDeviceModel,
@@ -11,7 +10,7 @@ import {
   getKimiProviderHeaders,
   getOsVersion,
 } from "../src/device.ts";
-import { buildModelsUrl } from "../src/models.ts";
+import { buildModelsUrl } from "../src/models-core.ts";
 
 // The device model has to keep matching what the retired `sw_vers` call
 // produced: it is part of the identity Kimi Code sends upstream.
@@ -22,7 +21,7 @@ function expectedDarwinDeviceModel(): string {
   return computeDeviceModel({
     platform: "darwin",
     release: os.release(),
-    arch: os.machine() || process.arch,
+    arch: os.arch(),
     macVersion: productVersion,
   });
 }
@@ -53,16 +52,16 @@ describe("asciiHeaderValue", () => {
 });
 
 describe("getCommonHeaders", () => {
-  it("identifies requests with the running pi version", () => {
+  it("identifies requests with the Kimi Code CLI version", () => {
     const headers = getCommonHeaders();
-    assert.equal(headers["X-Msh-Version"], PI_VERSION);
+    assert.equal(headers["X-Msh-Version"], KIMI_CODE_CLI_VERSION);
   });
 
   it("uses Kimi Code-compatible identity headers", () => {
     const headers = getCommonHeaders();
-    assert.equal(headers["X-Msh-Platform"], "pi");
-    assert.equal(headers["User-Agent"], `pi-provider-kimi-code/${PROVIDER_VERSION}`);
-    assert.equal(headers["X-Msh-Version"], PI_VERSION);
+    assert.equal(headers["X-Msh-Platform"], KIMI_PLATFORM);
+    assert.equal(headers["User-Agent"], `kimi-code-cli/${KIMI_CODE_CLI_VERSION}`);
+    assert.equal(headers["X-Msh-Version"], KIMI_CODE_CLI_VERSION);
   });
 
   it("reports the device model sw_vers would have produced", (t) => {
@@ -107,7 +106,7 @@ describe("getKimiProviderHeaders", () => {
     });
 
     assert.equal(headers["X-Gateway"], "internal");
-    assert.equal(headers["User-Agent"], `pi-provider-kimi-code/${PROVIDER_VERSION}`);
+    assert.equal(headers["User-Agent"], `kimi-code-cli/${KIMI_CODE_CLI_VERSION}`);
     assert.equal(headers.authorization, undefined);
     assert.equal(headers["x-msh-version"], undefined);
     assert.equal(headers["content-type"], undefined);

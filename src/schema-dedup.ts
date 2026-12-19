@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 
-import type { JsonRecord } from "./payload.ts";
+import type { JsonRecord } from "./native-types.ts";
 
 const TOOL_SCHEMA_SIZE_THRESHOLD = 14_000;
 const MIN_FRAGMENT_SIZE = 50;

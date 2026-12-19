@@ -123,20 +123,28 @@ export function getKimiApiType(protocol: KimiWireProtocol): KimiApiType {
 // built-in anthropic-messages / openai-completions / openai-responses handlers.
 export const KIMI_API_TYPE = getKimiApiType(ENV_KIMI_CODE_PROTOCOL);
 
+// All protocols share the `/coding/v1` base: @ai-sdk/anthropic treats baseURL
+// as the `/v1` base and appends `/messages` (SDK default baseURL is
+// `https://api.anthropic.com/v1`), and the openai SDKs append their endpoint
+// to the same base. A protocol-specific `/coding` here would send anthropic
+// inference to `/coding/messages` (404). The /models, /files, /usages, and
+// /me derivations all normalize `/v1` idempotently.
 export function getDefaultBaseUrl(
   protocol: KimiWireProtocol,
   region: KimiRegion = currentKimiRegion(),
 ): string {
-  const apiBase = KIMI_REGION_PROFILES[region].apiBase;
-  return protocol === "anthropic" ? `${apiBase}/coding` : `${apiBase}/coding/v1`;
+  return `${KIMI_REGION_PROFILES[region].apiBase}/coding/v1`;
 }
 
 export const DEFAULT_BASE_URL = getDefaultBaseUrl(ENV_KIMI_CODE_PROTOCOL);
 
 export const PROVIDER_VERSION = "0.6.14";
 
-export const KIMI_CODE_USER_AGENT = `pi-provider-kimi-code/${PROVIDER_VERSION}`;
-export const KIMI_PLATFORM = "pi";
+// Official Kimi Code CLI identity reused on the wire (UA + X-Msh headers).
+export const KIMI_CODE_CLI_VERSION = "2.8.1";
+
+export const KIMI_CODE_USER_AGENT = `kimi-code-cli/${KIMI_CODE_CLI_VERSION}`;
+export const KIMI_PLATFORM = "kimi_code_cli";
 
 export function getKimiCodeHome(): string {
   const value = process.env.KIMI_CODE_HOME?.trim();

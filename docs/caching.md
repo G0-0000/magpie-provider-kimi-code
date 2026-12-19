@@ -1,11 +1,12 @@
 # Kimi Coding endpoint cache behavior
 
-Empirical findings from the focused cache suites under
-[`scripts/e2e/cache/`](../scripts/e2e/cache/) (the 30-minute TTL and
-very-large-context probes are opt-in). Numbers below come from real runs against
+Empirical findings from focused cache probe suites originally run against
 `https://api.kimi.com/coding/v1/messages` and `/coding/v1/chat/completions`
 (the `mainland-cn` region; global-region equivalence is not established by
-the measurements below) using `kimi-for-coding`.
+the measurements below) using `kimi-for-coding`. The ad-hoc probe scripts
+(originally under `scripts/e2e/cache/`, labeled Tests 4/4a–4s below) were
+removed in the native Magpie port; this document keeps the recorded
+measurements as reference. Numbers below come from real runs.
 
 ## TL;DR
 
@@ -23,7 +24,7 @@ the measurements below) using `kimi-for-coding`.
 - Cache identity does not include the **`X-Msh-Device-Id` header** (Test 4s).
   Different device ids on the same account share cache; the no-header
   bucket and explicit device ids land in the same slot. Rotating
-  `~/.pi/providers/kimi-coding/device_id` or running parallel agents on
+  `~/.kimi-code/device_id` or running parallel agents on
   separate machines does not force a cold prefix.
 - Prefix matching aligns to **256-token chunks** (confirmed at prompt sizes
   from 800 to 32 000 tokens). The tail past the last chunk boundary
@@ -453,7 +454,7 @@ rate-limiting server-side, not cache slotting.
   `streamSimpleAnthropic` transport: the cache hits regardless of where (or
   whether) they're placed.
 - **Device id rotation is free (Finding 19).** Multi-machine setups, agent
-  forks, and a regenerated `~/.pi/providers/kimi-coding/device_id` all
+  forks, and a regenerated `~/.kimi-code/device_id` all
   share the same prompt cache on the same Kimi account. The header drives
   attribution / rate-limiting server-side, not cache identity.
 

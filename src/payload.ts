@@ -4,13 +4,18 @@
 
 import { createHash } from "node:crypto";
 
-import type { CacheRetention, ThinkingLevel } from "@earendil-works/pi-ai";
-import type { KimiResolvedModelConfig, ModelReasoningEntry } from "./config.ts";
-
-import { getBaseUrl } from "./constants.ts";
+import { type KimiApiProtocol, getBaseUrl } from "./constants.ts";
 import { getKimiProviderHeaders } from "./device.ts";
-import { refreshKimiAuthToken } from "./oauth.ts";
+import type {
+  CacheRetention,
+  JsonRecord,
+  KimiPayloadModelConfig,
+  ModelReasoningEntry,
+  ThinkingLevel,
+} from "./native-types.ts";
 import { optimizeToolSchemas } from "./schema-dedup.ts";
+
+export type { JsonRecord } from "./native-types.ts";
 
 // =============================================================================
 // Shared types + small utilities
@@ -18,7 +23,6 @@ import { optimizeToolSchemas } from "./schema-dedup.ts";
 
 const DEFAULT_KIMI_INLINE_UPLOAD_THRESHOLD_BYTES = 1 * 1024 * 1024;
 
-export type JsonRecord = Record<string, unknown>;
 export type Uploader = (mimeType: string, data: string) => Promise<string | null>;
 
 export function resolveCacheRetention(value?: CacheRetention): CacheRetention {
@@ -31,15 +35,15 @@ export function resolveCacheRetention(value?: CacheRetention): CacheRetention {
 }
 
 export interface KimiPayloadContext {
-  api: "anthropic-messages" | "openai-completions" | "openai-responses";
+  api: KimiApiProtocol;
   upload?: Uploader;
   uploadCacheScope?: string;
   cacheKey?: string;
   cacheRetention: CacheRetention;
   reasoning?: ThinkingLevel;
-  /** Per-request cap from the caller (pi options.maxTokens); wins over the omission policy. */
+  /** Per-request cap from the caller; wins over the omission policy. */
   requestMaxTokens?: number;
-  modelConfig: KimiResolvedModelConfig;
+  modelConfig: KimiPayloadModelConfig;
 }
 
 export function isRecord(value: unknown): value is JsonRecord {
@@ -48,7 +52,7 @@ export function isRecord(value: unknown): value is JsonRecord {
 
 export function resolveReasoningForLevel(
   level: string,
-  config: KimiResolvedModelConfig,
+  config: KimiPayloadModelConfig,
 ): ModelReasoningEntry | undefined {
   return config.reasoningMap[level];
 }
@@ -106,6 +110,10 @@ function getUploadFilename(mimeType: string): string {
 
 export interface UploadKimiFileDeps {
   fetch?: typeof fetch;
+  baseUrl?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Extra request headers (e.g. plugin customHeaders); Authorization stays Bearer. */
+  headers?: Record<string, string>;
   refreshAccessToken?: (currentToken: string) => Promise<string | null>;
 }
 
@@ -117,12 +125,13 @@ export async function uploadKimiFile(
   deps?: UploadKimiFileDeps,
 ): Promise<string | null> {
   const fetchImpl = deps?.fetch ?? fetch;
-  const refreshAccessToken = deps?.refreshAccessToken ?? refreshKimiAuthToken;
+  const refreshAccessToken = deps?.refreshAccessToken;
+  const env = deps?.env ?? process.env;
   const buffer = Buffer.from(data, "base64");
   const isVideo = mimeType.startsWith("video/");
   if (!mimeType.startsWith("image/") && !isVideo) return null;
   const threshold =
-    thresholdBytes ?? parseInlineUploadThreshold(process.env.KIMI_CODE_UPLOAD_THRESHOLD_BYTES);
+    thresholdBytes ?? parseInlineUploadThreshold(env.KIMI_CODE_UPLOAD_THRESHOLD_BYTES);
   // The inline threshold applies to images only: the Kimi API has no inline
   // video path (upstream kimi-code uploads every video via /files), so videos
   // always upload.
@@ -133,8 +142,8 @@ export async function uploadKimiFile(
   formData.append("file", new Blob([buffer], { type: mimeType }), filename);
   formData.append("purpose", isVideo ? "video" : "image");
 
-  const uploadUrl = `${deriveFilesBaseUrl(getBaseUrl())}/files`;
-  const debug = process.env.KIMI_CODE_DEBUG === "1";
+  const uploadUrl = `${deriveFilesBaseUrl(deps?.baseUrl ?? getBaseUrl())}/files`;
+  const debug = env.KIMI_CODE_DEBUG === "1";
   if (debug) {
     console.log(
       `\n[kimi-coding] Uploading ${filename} to ${uploadUrl} (${(buffer.length / 1024 / 1024).toFixed(2)} MB)`,
@@ -144,7 +153,12 @@ export async function uploadKimiFile(
   const postUpload = (token: string) =>
     fetchImpl(uploadUrl, {
       method: "POST",
-      headers: { ...getKimiProviderHeaders(), Authorization: `Bearer ${token}` },
+      // Caller-provided headers win over the provider identity set; the
+      // Bearer authorization is always set last so it cannot be overridden.
+      headers: {
+        ...(deps?.headers ?? getKimiProviderHeaders(env)),
+        Authorization: `Bearer ${token}`,
+      },
       body: formData,
     });
 
@@ -152,10 +166,10 @@ export async function uploadKimiFile(
     let response = await postUpload(apiKey);
     // Kimi access tokens are short-lived and invalidated server-side as soon
     // as any peer process rotates them, so a 401 here usually means our key
-    // snapshot went stale mid-session, not that login is broken. Mirror the
-    // chat-stream recovery: force one refresh and retry once.
+    // snapshot went stale mid-session, not that login is broken. When the
+    // caller injects a refresh hook, force one refresh and retry once.
     let responseText: string | undefined;
-    if (response.status === 401) {
+    if (response.status === 401 && refreshAccessToken) {
       responseText = await response.text();
       const refreshed = await refreshAccessToken(apiKey);
       if (refreshed && refreshed !== apiKey) {
@@ -226,6 +240,23 @@ export function clearKimiUploadedFileCache(): void {
   uploadedFileCache.clear();
 }
 
+async function uploadInlineDataUrl(
+  url: string,
+  upload: Uploader,
+  uploadCache: Map<string, string>,
+  uploadCacheScope: string,
+): Promise<string | null> {
+  if (url.startsWith("ms://")) return null;
+  const parsed = parseDataUrl(url);
+  if (!parsed) return null;
+
+  const cacheKey = uploadedFileCacheKey(uploadCacheScope, parsed.mimeType, parsed.data);
+  const uploaded = uploadCache.get(cacheKey) ?? (await upload(parsed.mimeType, parsed.data));
+  if (!uploaded) return null;
+  rememberUploadedFile(uploadCache, cacheKey, uploaded);
+  return uploaded;
+}
+
 async function transformOpenAIPayloadFiles(
   payload: JsonRecord,
   upload: Uploader,
@@ -250,18 +281,45 @@ async function transformOpenAIPayloadFiles(
           : isRecord(field) && typeof field.url === "string"
             ? field.url
             : null;
-      if (!urlValue || urlValue.startsWith("ms://")) continue;
+      if (!urlValue) continue;
 
-      const parsed = parseDataUrl(urlValue);
-      if (!parsed) continue;
-
-      const cacheKey = uploadedFileCacheKey(uploadCacheScope, parsed.mimeType, parsed.data);
-      const uploaded = uploadCache.get(cacheKey) ?? (await upload(parsed.mimeType, parsed.data));
+      const uploaded = await uploadInlineDataUrl(urlValue, upload, uploadCache, uploadCacheScope);
       if (!uploaded) continue;
-      rememberUploadedFile(uploadCache, cacheKey, uploaded);
 
       block[key] =
         typeof field === "string" ? uploaded : { ...(field as JsonRecord), url: uploaded };
+    }
+  }
+}
+
+// Responses nests message parts in input[].content and tool outputs in
+// input[].output (function_call_output / custom_tool_call_output); both use
+// {type:"input_image", image_url:"data:..."} with a string image_url.
+async function transformResponsesPayloadFiles(
+  payload: JsonRecord,
+  upload: Uploader,
+  uploadCache: Map<string, string>,
+  uploadCacheScope: string,
+): Promise<void> {
+  if (!Array.isArray(payload.input)) return;
+
+  for (const item of payload.input) {
+    if (!isRecord(item)) continue;
+    for (const field of ["content", "output"] as const) {
+      const parts = item[field];
+      if (!Array.isArray(parts)) continue;
+      for (const part of parts) {
+        if (!isRecord(part) || part.type !== "input_image" || typeof part.image_url !== "string") {
+          continue;
+        }
+        const uploaded = await uploadInlineDataUrl(
+          part.image_url,
+          upload,
+          uploadCache,
+          uploadCacheScope,
+        );
+        if (uploaded) part.image_url = uploaded;
+      }
     }
   }
 }
@@ -272,11 +330,11 @@ async function transformOpenAIPayloadFiles(
 // against a 20 MB per-request base64 wire-size budget (not decoded media
 // bytes); when exceeded, the oldest items are dropped until the total is under
 // the 10 MB base64 wire-size low-water mark and replaced with an omission
-// placeholder. OpenAI data URLs count the full data: URL string, including its
-// small prefix overhead, while Anthropic base64 blocks count the source data
-// string. Uploaded ms:// references are tiny and never counted. Media is
-// deduped by content hash so a repeated image counts once and every occurrence
-// is dropped together.
+// placeholder. OpenAI Chat Completions and Responses data URLs count the full
+// data: URL string, including its small prefix overhead, while Anthropic
+// base64 blocks count the source data string. Uploaded ms:// references are
+// tiny and never counted. Media is deduped by content hash so a repeated image
+// counts once and every occurrence is dropped together.
 // -----------------------------------------------------------------------------
 
 const REQUEST_MEDIA_BUDGET_BYTES = 20 * 1024 * 1024;
@@ -286,8 +344,10 @@ interface InlineMediaBudgetEntry {
   kind: "image" | "video";
   key: string;
   bytes: number;
-  /** Indices into messages[...].content[...] (a third index addresses a tool_result's content). */
+  /** Indices into messages[...].content[...] or input[...].<responsesField>[...] (a third index addresses an Anthropic tool_result's content). */
   path: number[];
+  /** Responses item field holding the parts array: "content" (message) or "output" (tool output). */
+  responsesField?: "content" | "output";
 }
 
 function inlineMediaKey(kind: string, payload: string): string {
@@ -361,16 +421,48 @@ function collectAnthropicInlineMedia(payload: JsonRecord): InlineMediaBudgetEntr
   return entries;
 }
 
+function collectResponsesInlineMedia(payload: JsonRecord): InlineMediaBudgetEntry[] {
+  const entries: InlineMediaBudgetEntry[] = [];
+  if (!Array.isArray(payload.input)) return entries;
+  for (const [itemIndex, item] of payload.input.entries()) {
+    if (!isRecord(item)) continue;
+    for (const field of ["content", "output"] as const) {
+      const parts = item[field];
+      if (!Array.isArray(parts)) continue;
+      for (const [partIndex, part] of parts.entries()) {
+        if (
+          !isRecord(part) ||
+          part.type !== "input_image" ||
+          typeof part.image_url !== "string" ||
+          !part.image_url.startsWith("data:")
+        ) {
+          continue;
+        }
+        entries.push({
+          kind: "image",
+          key: inlineMediaKey("image", part.image_url),
+          bytes: part.image_url.length,
+          path: [itemIndex, partIndex],
+          responsesField: field,
+        });
+      }
+    }
+  }
+  return entries;
+}
+
 export function applyInlineMediaBudget(
   payload: JsonRecord,
-  api: "anthropic-messages" | "openai-completions",
+  api: "anthropic-messages" | "openai-completions" | "openai-responses",
   budgetBytes: number = REQUEST_MEDIA_BUDGET_BYTES,
   lowBytes: number = REQUEST_MEDIA_BUDGET_LOW_BYTES,
 ): boolean {
   const entries =
     api === "anthropic-messages"
       ? collectAnthropicInlineMedia(payload)
-      : collectOpenAIInlineMedia(payload);
+      : api === "openai-responses"
+        ? collectResponsesInlineMedia(payload)
+        : collectOpenAIInlineMedia(payload);
   if (entries.length === 0) return false;
 
   // Deduplicate by content: repeated media counts once, drops hit every copy.
@@ -390,14 +482,16 @@ export function applyInlineMediaBudget(
     total -= bytes;
   }
 
-  const messages = payload.messages as unknown[];
+  const items = (api === "openai-responses" ? payload.input : payload.messages) as unknown[];
   let droppedCount = 0;
   for (const entry of entries) {
     if (!dropped.has(entry.key)) continue;
-    const message = messages[entry.path[0]] as JsonRecord;
-    const content = message.content as unknown[];
+    const item = items[entry.path[0]] as JsonRecord;
+    const content = (
+      api === "openai-responses" ? item[entry.responsesField ?? "content"] : item.content
+    ) as unknown[];
     const placeholder = {
-      type: "text",
+      type: api === "openai-responses" ? "input_text" : "text",
       text: `[${entry.kind} omitted: dropped to fit the request media budget]`,
     };
     if (entry.path.length === 2) {
@@ -768,9 +862,9 @@ export async function applyKimiPayloadMutations(
   }
 
   // 1b. Responses wire: drop empty text parts replayed from text-less
-  // assistant turns (issue #78). pi-ai's Responses serializer keeps empty
-  // output_text blocks — unlike its Chat Completions serializer, which
-  // filters them — so a reasoning/tool-only turn is replayed as
+  // assistant turns (issue #78). Responses serializers can keep empty
+  // output_text blocks — unlike Chat Completions serializers, which
+  // filter them — so a reasoning/tool-only turn is replayed as
   // {role:"assistant", content:[{type:"output_text", text:""}]} on every
   // subsequent request, and upstream endpoints reject the whole payload with
   // a 400-class text-non-emptiness error. function_call / reasoning / all
@@ -788,20 +882,22 @@ export async function applyKimiPayloadMutations(
       await transformOpenAIPayloadFiles(payload, ctx.upload, uploadCache, uploadCacheScope);
     } else if (ctx.api === "anthropic-messages") {
       await transformAnthropicPayloadFiles(payload, ctx.upload, uploadCache, uploadCacheScope);
+    } else if (ctx.api === "openai-responses") {
+      await transformResponsesPayloadFiles(payload, ctx.upload, uploadCache, uploadCacheScope);
     }
   }
-  if (ctx.api === "openai-completions" || ctx.api === "anthropic-messages") {
-    // Runs after the upload transforms so media already promoted to ms://
-    // references (tiny URLs) are never counted against the budget.
-    applyInlineMediaBudget(payload, ctx.api);
-  }
+  // Runs after the upload transforms so media already promoted to ms://
+  // references (tiny URLs) are never counted against the budget.
+  applyInlineMediaBudget(payload, ctx.api);
   if (ctx.api === "openai-completions") {
     normalizeOpenAIAssistantToolCalls(payload);
   }
   if (ctx.api === "openai-completions" || ctx.api === "openai-responses") {
     normalizeOpenAIToolSchemas(payload);
   }
-  if (Array.isArray(payload.tools)) {
+  // Anthropic serving stacks do not resolve $defs/$ref (the official client
+  // fully dereferences instead), so dedup only on the OpenAI wires.
+  if (ctx.api !== "anthropic-messages" && Array.isArray(payload.tools)) {
     payload.tools = optimizeToolSchemas(payload.tools);
   }
 
@@ -810,8 +906,8 @@ export async function applyKimiPayloadMutations(
   //    explicit options.prompt_cache_key override). Skipped entirely when
   //    cacheRetention is "none" (via options.cacheRetention or
   //    PI_CACHE_RETENTION) so callers can truly disable caching — otherwise
-  //    Kimi's native session cache would still fire even if pi-ai's
-  //    Anthropic-style cache_control markers are omitted.
+  //    Kimi's native session cache would still fire even if Anthropic-style
+  //    cache_control markers are omitted.
   if (ctx.cacheRetention !== "none") {
     const existing = payload.prompt_cache_key;
     const resolved = (typeof existing === "string" && existing) || ctx.cacheKey;
@@ -863,16 +959,14 @@ export async function applyKimiPayloadMutations(
 
   const generation = ctx.modelConfig.generation;
   // Output cap policy (mirrors upstream kimi-code #4091): omit the completion
-  // cap on the OpenAI wires unless explicitly configured. pi-ai seeds a cap
-  // clamped to the context window (clampMaxTokensToContext), and forwarding
-  // that value breaks strict serving stacks (e.g. bare vLLM) that reject a
-  // cap above the model's real output limit with repeated 400s. A cap counts
-  // as explicit when generation.maxCompletionTokens is configured
-  // (KIMI_MODEL_MAX_COMPLETION_TOKENS / config generation.maxCompletionTokens),
-  // model.maxTokens holds a non-window value, or the caller supplies a
-  // per-request cap through options.maxTokens / extra_body. Anthropic /messages requires
-  // max_tokens, so that wire keeps pi-ai's window-clamped cap — the same
-  // window - usedContextTokens value upstream fills in when unset.
+  // cap on the OpenAI wires unless explicitly configured. The caller may seed
+  // a cap clamped to the context window, and forwarding that value breaks
+  // strict serving stacks (e.g. bare vLLM) that reject a cap above the model's
+  // real output limit with repeated 400s. A cap counts as explicit when
+  // generation.maxCompletionTokens is configured, modelConfig.maxTokens holds
+  // a non-window value, or the caller supplies a per-request cap via
+  // requestMaxTokens / extra_body. Anthropic /messages requires max_tokens,
+  // so that wire keeps the caller's window-clamped cap.
   if (ctx.api === "openai-completions" || ctx.api === "openai-responses") {
     const capKey = ctx.api === "openai-responses" ? "max_output_tokens" : "max_completion_tokens";
     const explicitModelCap =
@@ -888,8 +982,8 @@ export async function applyKimiPayloadMutations(
   // Official kimi-code sends temperature/top_p only when explicitly configured
   // (env KIMI_MODEL_TEMPERATURE / KIMI_MODEL_TOP_P → generation.*); otherwise it
   // omits them and lets the server apply its own defaults. Mirror that exactly:
-  // drop any value pi-ai seeded by default when the user hasn't configured one
-  // (the official client does not pin these to 1.0 / 0.95).
+  // drop any value the caller seeded by default when the user hasn't configured
+  // one (the official client does not pin these to 1.0 / 0.95).
   if (generation.temperature !== undefined) payload.temperature = generation.temperature;
   else delete payload.temperature;
   if (generation.topP !== undefined) payload.top_p = generation.topP;
@@ -912,7 +1006,7 @@ export async function applyKimiPayloadMutations(
 
   // 7. Reasoning effort mapping.
   // Completions/Anthropic: effort lives in thinking / output_config.
-  // Responses: pi-ai's native transport uses reasoning.effort; drop the
+  // Responses: the native transport uses reasoning.effort; drop the
   // Completions thinking object and clamp effort to the catalog.
   if (ctx.api === "openai-responses") {
     applyResponsesThinking(payload, ctx);
@@ -932,11 +1026,10 @@ export async function applyKimiPayloadMutations(
         const effortSupported =
           effort !== null && ctx.modelConfig.supportEfforts?.includes(effort) === true;
         if (ctx.api === "anthropic-messages" && oldThinking.type === "adaptive") {
-          // pi-ai >=0.82 builds adaptive thinking for models carrying
-          // compat.forceAdaptiveThinking (streamSimpleKimi sets it on the
-          // anthropic runtime model). Keep the adaptive shape — effort lives in
-          // top-level output_config there, not inside thinking — and only
-          // replace it with an explicit disable when the level maps to off.
+          // When the caller sends adaptive thinking, keep the adaptive shape —
+          // effort lives in top-level output_config there, not inside thinking
+          // — and only replace it with an explicit disable when the level maps
+          // to off.
           if (mapped.enabled) {
             if (effortSupported) payload.output_config = { effort };
             else delete payload.output_config;
@@ -964,8 +1057,9 @@ export async function applyKimiPayloadMutations(
 
     // Preserved-thinking Kimi endpoints require every replayed assistant turn to
     // carry reasoning_content, including turns whose reasoning delta was empty.
-    // pi-ai drops empty thinking blocks while building Chat Completions history,
-    // so restore the explicit empty field after the final thinking mode is known.
+    // History builders may drop empty thinking blocks when building Chat
+    // Completions history, so restore the explicit empty field after the final
+    // thinking mode is known.
     if (
       ctx.api === "openai-completions" &&
       isRecord(payload.thinking) &&

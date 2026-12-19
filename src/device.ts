@@ -8,12 +8,12 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 import { dirname } from "node:path";
 
-// Namespace import (not a named import of VERSION) so a missing export on old
-// pi versions degrades to undefined rather than a module-link error that kills
-// the whole extension load.
-import * as piAgent from "@earendil-works/pi-coding-agent";
-
-import { DEVICE_ID_PATH, KIMI_CODE_USER_AGENT, KIMI_PLATFORM } from "./constants.ts";
+import {
+  DEVICE_ID_PATH,
+  KIMI_CODE_CLI_VERSION,
+  KIMI_CODE_USER_AGENT,
+  KIMI_PLATFORM,
+} from "./constants.ts";
 
 function createDeviceId(): string {
   return randomBytes(16).toString("hex");
@@ -100,8 +100,8 @@ export function computeDeviceModel(input: DeviceModelInput): string {
 // Where macOS keeps its product version. Upstream Kimi Code reads it through
 // Python's platform.mac_ver(), which parses this same file, so it is the same
 // source of truth as `sw_vers -productVersion` without the process spawn: a
-// spawn costs ~10ms of blocked event loop, and pi pays it again on every
-// /reload because it re-evaluates extension modules.
+// spawn costs ~10ms of blocked event loop, paid again whenever the host
+// reloads the plugin module.
 const MAC_PRODUCT_VERSION_PATH = "/System/Library/CoreServices/SystemVersion.plist";
 
 // Exposed for tests. The plist is a flat XML property list, so the version sits
@@ -117,7 +117,7 @@ function setDeviceModel(macVersion: string | undefined): string {
   DEVICE_MODEL ??= computeDeviceModel({
     platform: process.platform,
     release: os.release(),
-    arch: os.machine() || process.arch,
+    arch: os.arch(),
     macVersion,
   });
   return DEVICE_MODEL;
@@ -163,13 +163,6 @@ function getDeviceModel(): string {
 
 export function getOsVersion(): string {
   return os.release();
-}
-
-// The running pi TUI's version, read off pi-coding-agent's VERSION export (it
-// reads its own package.json at module load).
-export function getPiVersion(): string {
-  const version = (piAgent as { VERSION?: unknown }).VERSION;
-  return typeof version === "string" && version ? version : "unknown";
 }
 
 export function asciiHeaderValue(value: string, fallback = "unknown"): string {
@@ -221,7 +214,7 @@ export function getCommonHeaders(): Record<string, string> {
   const headers = {
     "User-Agent": KIMI_CODE_USER_AGENT,
     "X-Msh-Platform": KIMI_PLATFORM,
-    "X-Msh-Version": getPiVersion(),
+    "X-Msh-Version": KIMI_CODE_CLI_VERSION,
     "X-Msh-Device-Name": os.hostname(),
     "X-Msh-Device-Model": getDeviceModel(),
     "X-Msh-Os-Version": getOsVersion(),

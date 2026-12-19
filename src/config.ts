@@ -1,15 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// Native Magpie plugin options for Kimi Code.
+//
+// Magpie hands plugin options over as plain JSON and leaves unset keys
+// undefined rather than filling `magpie.options` defaults from package.json.
+// Defaults therefore live here in code, with environment variables acting
+// only as fallbacks when an option is absent.
 
-import { PROVIDER_ID, type KimiRegion, type KimiWireProtocol } from "./constants.ts";
-
-export const KIMI_TOOL_NAMES = ["moonshot_search", "moonshot_fetch", "kimi_datasource"] as const;
-
-export type KimiToolName = (typeof KIMI_TOOL_NAMES)[number];
-
-export type KimiConfigSource = "runtime" | "env" | "project" | "home" | "default";
-
-export const PI_CONFIG_DIR_NAME = ".pi";
+import { getDefaultBaseUrl, type KimiRegion, type KimiWireProtocol } from "./constants.ts";
 
 export type KimiInputModality = "text" | "image" | "video";
 
@@ -42,63 +38,6 @@ export interface KimiResolvedModelConfig extends ModelConfig {
   defaultEffort?: string;
 }
 
-export interface KimiCodeConfig {
-  model: ModelConfig;
-  tools: Record<KimiToolName, { enabled: boolean; default_collapsed: boolean }>;
-  uploads: { thresholdBytes: number };
-  protocol: KimiWireProtocol;
-  /**
-   * Managed region for the default endpoints. `null` means "not specified
-   * here" — the module-load `KIMI_CODE_REGION` env capture (or the
-   * mainland-cn default) then decides. An explicit value from project/home
-   * config wins over the env capture once pushed via setKimiRegionOverride.
-   */
-  region: KimiRegion | null;
-}
-
-export type KimiCodeConfigPatch = Partial<{
-  model: Partial<{
-    contextWindow: unknown;
-    maxTokens: unknown;
-    input: unknown;
-    reasoning: unknown;
-    reasoningMap: unknown;
-    thinkingKeep: unknown;
-    generation: unknown;
-  }>;
-  tools: Partial<Record<KimiToolName, Partial<{ enabled: unknown; default_collapsed: unknown }>>>;
-  uploads: Partial<{ thresholdBytes: unknown }>;
-  protocol: unknown;
-  region: unknown;
-}>;
-
-export interface KimiCodeConfigSources {
-  model: {
-    contextWindow: KimiConfigSource;
-    maxTokens: KimiConfigSource;
-    input: KimiConfigSource;
-    reasoning: KimiConfigSource;
-    reasoningMap: KimiConfigSource;
-    thinkingKeep: KimiConfigSource;
-    generation: {
-      temperature: KimiConfigSource;
-      topP: KimiConfigSource;
-      maxCompletionTokens: KimiConfigSource;
-    };
-  };
-  tools: Record<KimiToolName, { enabled: KimiConfigSource; default_collapsed: KimiConfigSource }>;
-  uploads: { thresholdBytes: KimiConfigSource };
-  protocol: KimiConfigSource;
-  region: KimiConfigSource;
-}
-
-export interface LoadKimiCodeConfigOptions {
-  cwd: string;
-  home: string;
-  env?: NodeJS.ProcessEnv;
-  includeProject?: boolean;
-}
-
 export class ConfigError extends Error {
   public readonly configPath: string;
   public readonly pointer?: string;
@@ -111,15 +50,13 @@ export class ConfigError extends Error {
   }
 }
 
-function makeDefaultTools(): KimiCodeConfig["tools"] {
-  const tools = {} as KimiCodeConfig["tools"];
-  for (const name of KIMI_TOOL_NAMES) {
-    tools[name] = { enabled: false, default_collapsed: true };
-  }
-  return tools;
+/** Built-in defaults for the model surface and upload behavior. */
+export interface KimiCodeDefaults {
+  model: ModelConfig;
+  uploads: { thresholdBytes: number };
 }
 
-export const DEFAULT_KIMI_CODE_CONFIG: KimiCodeConfig = {
+export const DEFAULT_KIMI_CODE_CONFIG: KimiCodeDefaults = {
   model: {
     contextWindow: 262144,
     maxTokens: 32000,
@@ -138,41 +75,8 @@ export const DEFAULT_KIMI_CODE_CONFIG: KimiCodeConfig = {
     thinkingKeep: "all",
     generation: {},
   },
-  tools: makeDefaultTools(),
   uploads: { thresholdBytes: 1048576 },
-  protocol: "openai",
-  region: null,
 };
-
-let runtimeOverride: KimiCodeConfigPatch = {};
-
-export function setRuntimeKimiCodeConfigOverride(patch: KimiCodeConfigPatch): void {
-  runtimeOverride = mergeConfigPatch(runtimeOverride, patch);
-}
-
-export function replaceRuntimeKimiCodeConfigOverride(patch: KimiCodeConfigPatch): void {
-  runtimeOverride = patch;
-}
-
-export function clearRuntimeKimiCodeConfigOverride(): void {
-  runtimeOverride = {};
-}
-
-export function getRuntimeKimiCodeConfigOverride(): KimiCodeConfigPatch {
-  return clone(runtimeOverride) as KimiCodeConfigPatch;
-}
-
-export function getGlobalKimiCodeConfigPath(home: string): string {
-  return join(home, PI_CONFIG_DIR_NAME, "providers", PROVIDER_ID, "config.json");
-}
-
-export function getProjectKimiCodeConfigPath(cwd: string): string {
-  return join(cwd, PI_CONFIG_DIR_NAME, "providers", PROVIDER_ID, "config.json");
-}
-
-export function kimiCodeConfigPath(home: string): string {
-  return getGlobalKimiCodeConfigPath(home);
-}
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -182,423 +86,382 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readConfigFile(path: string): Record<string, unknown> {
-  if (!existsSync(path)) return {};
+export const KIMI_PLUGIN_REGIONS = ["auto", "mainland-cn", "global"] as const;
+export type KimiPluginRegion = (typeof KIMI_PLUGIN_REGIONS)[number];
 
-  let contents: string;
-  try {
-    contents = readFileSync(path, "utf8");
-  } catch (error) {
-    throw new ConfigError(
-      `failed to read config: ${error instanceof Error ? error.message : String(error)}`,
-      path,
+export const KIMI_CACHE_RETENTIONS = ["none", "short", "long"] as const;
+export type KimiCacheRetention = (typeof KIMI_CACHE_RETENTIONS)[number];
+
+export interface KimiPluginOptions {
+  protocol?: KimiWireProtocol;
+  region?: KimiPluginRegion;
+  uploadThresholdBytes?: number;
+  thinkingKeep?: "all" | "last" | "none" | null;
+  generation?: ModelGeneration;
+  customHeaders?: Record<string, string>;
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: KimiInputModality[];
+  reasoning?: boolean;
+  cacheRetention?: KimiCacheRetention;
+}
+
+export const DEFAULT_KIMI_PLUGIN_OPTIONS: Readonly<KimiPluginOptions> = Object.freeze({
+  protocol: "responses",
+  region: "auto",
+  uploadThresholdBytes: 1_048_576,
+  thinkingKeep: "all",
+  generation: Object.freeze({}),
+  customHeaders: Object.freeze({}),
+});
+
+export interface KimiNativeConfig {
+  protocol: KimiWireProtocol;
+  region: KimiPluginRegion;
+  uploads: { thresholdBytes: number };
+  model: ModelConfig;
+  customHeaders: Record<string, string>;
+  cacheRetention: KimiCacheRetention;
+}
+
+const NATIVE_OPTION_KEYS = new Set([
+  "protocol",
+  "region",
+  "uploadThresholdBytes",
+  "thinkingKeep",
+  "generation",
+  "customHeaders",
+  "contextWindow",
+  "maxTokens",
+  "input",
+  "reasoning",
+  "cacheRetention",
+]);
+const NATIVE_GENERATION_KEYS = new Set(["temperature", "topP", "maxCompletionTokens"]);
+const WIRE_PROTOCOLS = new Set<KimiWireProtocol>(["openai", "anthropic", "responses"]);
+const THINKING_KEEPS = new Set(["all", "last", "none"]);
+const INPUT_MODALITIES = new Set<KimiInputModality>(["text", "image", "video"]);
+const HEADER_NAME_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+// eslint-disable-next-line no-control-regex -- intentional: rejects C0 controls and DEL in custom header values (ASCII sanitization).
+const HEADER_CONTROL_CHARS = /[\x00-\x1F\x7F]/;
+
+// Keep in sync with the reserved provider header set in src/device.ts.
+const RESERVED_PROVIDER_HEADERS = new Set([
+  "accept",
+  "anthropic-version",
+  "authorization",
+  "content-type",
+  "user-agent",
+  "x-api-key",
+]);
+
+function isReservedProviderHeader(name: string): boolean {
+  const normalized = name.toLowerCase();
+  return RESERVED_PROVIDER_HEADERS.has(normalized) || normalized.startsWith("x-msh-");
+}
+
+// Environment fallback keys mirroring the legacy Pi extension variables.
+const ENV_KIMI_UPLOAD_THRESHOLD_BYTES = "KIMI_CODE_UPLOAD_THRESHOLD_BYTES";
+const ENV_KIMI_MODEL_TEMPERATURE = "KIMI_MODEL_TEMPERATURE";
+const ENV_KIMI_MODEL_TOP_P = "KIMI_MODEL_TOP_P";
+const ENV_KIMI_MODEL_MAX_COMPLETION_TOKENS = "KIMI_MODEL_MAX_COMPLETION_TOKENS";
+const ENV_KIMI_MODEL_MAX_CONTEXT_SIZE = "KIMI_MODEL_MAX_CONTEXT_SIZE";
+
+function nativeOptionError(configPath: string, message: string): ConfigError {
+  return new ConfigError(`Invalid Kimi Code plugin option: ${message}`, configPath);
+}
+
+function readNativePositiveInteger(value: unknown, configPath: string, fallback?: number): number {
+  if (value === undefined) {
+    if (fallback !== undefined) return fallback;
+    throw nativeOptionError(configPath, "expected a positive integer");
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw nativeOptionError(
+      configPath,
+      `expected a positive integer, got ${typeof value === "number" ? value : typeof value}`,
     );
   }
-
-  try {
-    const parsed = JSON.parse(contents) as unknown;
-    if (isRecord(parsed)) return parsed;
-    throw new ConfigError("config file must be a JSON object", path);
-  } catch (error) {
-    if (error instanceof ConfigError) throw error;
-    throw new ConfigError(
-      `invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
-      path,
-    );
-  }
+  return value;
 }
 
-function readConfigFileQuiet(path: string): Record<string, unknown> {
-  try {
-    return readConfigFile(path);
-  } catch (error) {
-    console.error(`[kimi-coding] failed to read config file ${path}:`, error);
-    return {};
+function readNativeFiniteNumber(value: unknown, configPath: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw nativeOptionError(configPath, `expected a finite number, got ${typeof value}`);
   }
+  return value;
 }
 
-function mergeConfigPatch<T extends Record<string, unknown>>(
-  base: T,
-  patch: Record<string, unknown>,
-): T {
-  const result: Record<string, unknown> = { ...base };
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined) continue;
-    const current = result[key];
-    if (isRecord(current) && isRecord(value)) {
-      result[key] = mergeConfigPatch(current, value);
-    } else {
-      result[key] = value;
-    }
-  }
-  return result as T;
+function readNativePositiveEnv(env: NodeJS.ProcessEnv, key: string): number | undefined {
+  const raw = env[key]?.trim();
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-function envConfigPatch(env: NodeJS.ProcessEnv): KimiCodeConfigPatch {
-  const patch: KimiCodeConfigPatch = {};
-
-  const maxContext = parsePositiveNumber(env.KIMI_MODEL_MAX_CONTEXT_SIZE);
-  if (maxContext !== undefined) patch.model = { ...patch.model, contextWindow: maxContext };
-
-  const temp = parseFiniteNumber(env.KIMI_MODEL_TEMPERATURE);
-  const topP = parseFiniteNumber(env.KIMI_MODEL_TOP_P);
-  const maxCompletionTokens = parsePositiveNumber(env.KIMI_MODEL_MAX_COMPLETION_TOKENS);
-  const thinkingKeep = env.KIMI_MODEL_THINKING_KEEP?.trim();
-  if (
-    temp !== undefined ||
-    topP !== undefined ||
-    maxCompletionTokens !== undefined ||
-    thinkingKeep
-  ) {
-    patch.model = {
-      ...patch.model,
-      ...(thinkingKeep ? { thinkingKeep } : {}),
-      generation: {
-        ...(temp !== undefined ? { temperature: temp } : {}),
-        ...(topP !== undefined ? { topP } : {}),
-        ...(maxCompletionTokens !== undefined ? { maxCompletionTokens } : {}),
-      },
-    };
-  }
-
-  const uploadThreshold = parsePositiveNumber(env.KIMI_CODE_UPLOAD_THRESHOLD_BYTES);
-  if (uploadThreshold !== undefined) patch.uploads = { thresholdBytes: uploadThreshold };
-
-  const protocol = env.KIMI_CODE_PROTOCOL?.trim();
-  if (protocol) patch.protocol = protocol;
-
-  // KIMI_CODE_REGION intentionally does NOT enter the merged config: the env
-  // acts as a fallback below the config.json layers (documented precedence:
-  // explicit config > env > built-in default), and an invalid value must not
-  // crash startup via strict validation — currentKimiRegion() falls back to
-  // the module-load capture instead.
-
-  const capabilities = env.KIMI_MODEL_CAPABILITIES;
-  if (capabilities) {
-    const caps = new Set(
-      capabilities
-        .split(",")
-        .map((cap) => cap.trim().toLowerCase())
-        .filter(Boolean),
-    );
-    patch.model = {
-      ...patch.model,
-      reasoning: caps.has("thinking") || caps.has("always_thinking"),
-      input: caps.has("image_in") ? ["text", "image"] : ["text"],
-    };
-  }
-
-  return patch;
-}
-
-function parsePositiveNumber(value: string | undefined): number | undefined {
-  if (!value) return undefined;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-function parseFiniteNumber(value: string | undefined): number | undefined {
-  if (!value) return undefined;
-  const parsed = Number(value);
+function readNativeFiniteEnv(env: NodeJS.ProcessEnv, key: string): number | undefined {
+  const raw = env[key]?.trim();
+  if (!raw) return undefined;
+  const parsed = Number(raw);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function fail(configPath: string, pointer: string, message: string): never {
-  throw new ConfigError(message, configPath, pointer);
-}
-
-function requireRecord(raw: unknown, configPath: string, pointer: string): Record<string, unknown> {
-  if (isRecord(raw)) return raw;
-  return fail(
-    configPath,
-    pointer,
-    `expected an object, got ${Array.isArray(raw) ? "array" : typeof raw}`,
-  );
-}
-
-function requirePositiveNumber(raw: unknown, configPath: string, pointer: string): number {
-  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
-  return fail(configPath, pointer, `expected a positive number, got ${JSON.stringify(raw)}`);
-}
-
-function requireBoolean(raw: unknown, configPath: string, pointer: string): boolean {
-  if (typeof raw === "boolean") return raw;
-  return fail(configPath, pointer, `expected a boolean, got ${JSON.stringify(raw)}`);
-}
-
-function requireProtocol(
-  raw: unknown,
-  configPath: string,
-  pointer: string,
-): KimiCodeConfig["protocol"] {
-  if (raw === "openai" || raw === "anthropic" || raw === "responses") return raw;
-  return fail(
-    configPath,
-    pointer,
-    `expected "openai" | "anthropic" | "responses", got ${JSON.stringify(raw)}`,
-  );
-}
-
-function requireRegionOrNull(
-  raw: unknown,
-  configPath: string,
-  pointer: string,
-): KimiCodeConfig["region"] {
-  if (raw === null) return null;
-  if (raw === "mainland-cn" || raw === "global") return raw;
-  return fail(
-    configPath,
-    pointer,
-    `expected "mainland-cn" | "global" | null, got ${JSON.stringify(raw)}`,
-  );
-}
-
-function requireInputArray(raw: unknown, configPath: string, pointer: string): KimiInputModality[] {
-  const valid = new Set(["text", "image", "video"]);
-  if (!Array.isArray(raw)) return fail(configPath, pointer, `expected an array, got ${typeof raw}`);
-  if (raw.length === 0) return fail(configPath, pointer, "expected a non-empty array");
-  return raw.map((value, index) => {
-    if (typeof value !== "string" || !valid.has(value)) {
-      return fail(
-        configPath,
-        `${pointer}/${index}`,
-        `expected one of text, image, video, got ${JSON.stringify(value)}`,
+function parseNativeCustomHeaders(value: unknown, configPath: string): Record<string, string> {
+  if (!isRecord(value)) {
+    throw nativeOptionError(configPath, "expected an object mapping header names to strings");
+  }
+  const headers: Record<string, string> = {};
+  for (const [rawName, rawValue] of Object.entries(value)) {
+    if (!HEADER_NAME_PATTERN.test(rawName)) {
+      throw nativeOptionError(`${configPath}.${rawName}`, "invalid HTTP header name");
+    }
+    if (isReservedProviderHeader(rawName)) {
+      throw nativeOptionError(
+        `${configPath}.${rawName}`,
+        "this header is managed by the Kimi Code plugin and cannot be overridden",
       );
     }
-    return value as KimiInputModality;
-  });
-}
-
-function requireReasoningMap(raw: unknown, configPath: string, pointer: string): ModelReasoningMap {
-  const record = requireRecord(raw, configPath, pointer);
-  const result: ModelReasoningMap = {};
-  for (const [key, value] of Object.entries(record)) {
-    const entryPointer = `${pointer}/${key}`;
-    const entry = requireRecord(value, configPath, entryPointer);
-    result[key] = {
-      effort:
-        entry.effort === null || typeof entry.effort === "string"
-          ? entry.effort
-          : fail(configPath, `${entryPointer}/effort`, "expected a string or null"),
-      enabled: requireBoolean(entry.enabled, configPath, `${entryPointer}/enabled`),
-    };
-  }
-  return result;
-}
-
-function requireThinkingKeep(
-  raw: unknown,
-  configPath: string,
-  pointer: string,
-): ModelConfig["thinkingKeep"] {
-  if (raw === null || raw === "all" || raw === "last" || raw === "none") return raw;
-  return fail(
-    configPath,
-    pointer,
-    `expected "all" | "last" | "none" | null, got ${JSON.stringify(raw)}`,
-  );
-}
-
-function requireGeneration(raw: unknown, configPath: string, pointer: string): ModelGeneration {
-  const record = requireRecord(raw, configPath, pointer);
-  const result: ModelGeneration = {};
-  const knownKeys = ["temperature", "topP", "maxCompletionTokens"] as const;
-  for (const key of knownKeys) {
-    const value = record[key];
-    if (value === undefined || value === null) continue;
-    if (typeof value !== "number" || !Number.isFinite(value)) {
-      fail(configPath, `${pointer}/${key}`, `expected a number, got ${JSON.stringify(value)}`);
+    if (typeof rawValue !== "string" || !rawValue.trim()) {
+      throw nativeOptionError(`${configPath}.${rawName}`, "expected a non-empty string value");
     }
-    result[key] = value;
+    if (HEADER_CONTROL_CHARS.test(rawValue)) {
+      throw nativeOptionError(
+        `${configPath}.${rawName}`,
+        "control characters are not allowed in header values",
+      );
+    }
+    headers[rawName] = rawValue.trim();
   }
-  return result;
+  return headers;
 }
 
-function validateModelConfig(raw: unknown, configPath: string, pointer: string): ModelConfig {
-  const model = requireRecord(raw, configPath, pointer);
+function parseNativeGeneration(value: unknown, configPath: string): ModelGeneration {
+  if (!isRecord(value)) {
+    throw nativeOptionError(configPath, "expected an object");
+  }
+  const generation: ModelGeneration = {};
+  for (const key of Object.keys(value)) {
+    if (!NATIVE_GENERATION_KEYS.has(key)) {
+      throw nativeOptionError(
+        `${configPath}.${key}`,
+        'unknown generation option (supported: "temperature", "topP", "maxCompletionTokens")',
+      );
+    }
+  }
+  if (value.temperature !== undefined) {
+    generation.temperature = readNativeFiniteNumber(value.temperature, `${configPath}.temperature`);
+  }
+  if (value.topP !== undefined) {
+    generation.topP = readNativeFiniteNumber(value.topP, `${configPath}.topP`);
+  }
+  if (value.maxCompletionTokens !== undefined) {
+    generation.maxCompletionTokens = readNativePositiveInteger(
+      value.maxCompletionTokens,
+      `${configPath}.maxCompletionTokens`,
+    );
+  }
+  return generation;
+}
+
+function parseNativeInput(value: unknown, configPath: string): KimiInputModality[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw nativeOptionError(configPath, 'expected a non-empty array of "text", "image", "video"');
+  }
+  const input: KimiInputModality[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || !INPUT_MODALITIES.has(entry as KimiInputModality)) {
+      throw nativeOptionError(configPath, `unsupported input modality ${JSON.stringify(entry)}`);
+    }
+    if (!input.includes(entry as KimiInputModality)) input.push(entry as KimiInputModality);
+  }
+  if (!input.includes("text")) input.unshift("text");
+  return input;
+}
+
+/**
+ * Resolve native Magpie plugin options plus environment fallbacks into the
+ * provider's configuration. Invalid user-supplied options fail loudly with
+ * the offending key path; unset keys use documented defaults.
+ */
+export function loadKimiNativeConfig(
+  options?: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): KimiNativeConfig {
+  const source = options === undefined || options === null ? {} : options;
+  if (!isRecord(source)) {
+    throw nativeOptionError("options", `expected a plain JSON object, got ${typeof source}`);
+  }
+  for (const key of Object.keys(source)) {
+    if (!NATIVE_OPTION_KEYS.has(key)) {
+      throw nativeOptionError(
+        `options.${key}`,
+        `unknown option (supported: ${[...NATIVE_OPTION_KEYS].join(", ")})`,
+      );
+    }
+  }
+
+  let protocol: KimiWireProtocol = "responses";
+  if (source.protocol !== undefined) {
+    if (!WIRE_PROTOCOLS.has(source.protocol as KimiWireProtocol)) {
+      throw nativeOptionError("options.protocol", 'expected "responses", "openai", or "anthropic"');
+    }
+    protocol = source.protocol as KimiWireProtocol;
+  } else if (
+    env.KIMI_CODE_PROTOCOL &&
+    WIRE_PROTOCOLS.has(env.KIMI_CODE_PROTOCOL as KimiWireProtocol)
+  ) {
+    protocol = env.KIMI_CODE_PROTOCOL as KimiWireProtocol;
+  }
+
+  let region: KimiPluginRegion = "auto";
+  if (source.region !== undefined) {
+    if (!(KIMI_PLUGIN_REGIONS as readonly unknown[]).includes(source.region)) {
+      throw nativeOptionError("options.region", 'expected "auto", "mainland-cn", or "global"');
+    }
+    region = source.region as KimiPluginRegion;
+  }
+
+  const uploadThresholdBytes =
+    source.uploadThresholdBytes !== undefined
+      ? readNativePositiveInteger(source.uploadThresholdBytes, "options.uploadThresholdBytes")
+      : (readNativePositiveEnv(env, ENV_KIMI_UPLOAD_THRESHOLD_BYTES) ?? 1_048_576);
+
+  let thinkingKeep: "all" | "last" | "none" | null = "all";
+  if (source.thinkingKeep !== undefined) {
+    if (source.thinkingKeep !== null && !THINKING_KEEPS.has(source.thinkingKeep as string)) {
+      throw nativeOptionError("options.thinkingKeep", 'expected "all", "last", "none", or null');
+    }
+    thinkingKeep = source.thinkingKeep as "all" | "last" | "none" | null;
+  } else {
+    const envKeep = env.KIMI_MODEL_THINKING_KEEP?.trim();
+    if (envKeep === "null") thinkingKeep = null;
+    else if (envKeep && THINKING_KEEPS.has(envKeep)) {
+      thinkingKeep = envKeep as "all" | "last" | "none";
+    }
+  }
+
+  const optionGeneration =
+    source.generation === undefined
+      ? {}
+      : parseNativeGeneration(source.generation, "options.generation");
+  const envTemperature = readNativeFiniteEnv(env, ENV_KIMI_MODEL_TEMPERATURE);
+  const envTopP = readNativeFiniteEnv(env, ENV_KIMI_MODEL_TOP_P);
+  const envMaxCompletionTokens = readNativePositiveEnv(env, ENV_KIMI_MODEL_MAX_COMPLETION_TOKENS);
+  const generation: ModelGeneration = {};
+  const temperature = optionGeneration.temperature ?? envTemperature;
+  const topP = optionGeneration.topP ?? envTopP;
+  const maxCompletionTokens = optionGeneration.maxCompletionTokens ?? envMaxCompletionTokens;
+  if (temperature !== undefined) generation.temperature = temperature;
+  if (topP !== undefined) generation.topP = topP;
+  if (maxCompletionTokens !== undefined) generation.maxCompletionTokens = maxCompletionTokens;
+
+  const customHeaders =
+    source.customHeaders === undefined
+      ? {}
+      : parseNativeCustomHeaders(source.customHeaders, "options.customHeaders");
+
+  const baseModel = clone(DEFAULT_KIMI_CODE_CONFIG.model);
+  const contextWindow =
+    source.contextWindow !== undefined
+      ? readNativePositiveInteger(source.contextWindow, "options.contextWindow")
+      : (readNativePositiveEnv(env, ENV_KIMI_MODEL_MAX_CONTEXT_SIZE) ?? baseModel.contextWindow);
+  const maxTokens =
+    source.maxTokens !== undefined
+      ? readNativePositiveInteger(source.maxTokens, "options.maxTokens")
+      : baseModel.maxTokens;
+
+  let input = baseModel.input;
+  if (source.input !== undefined) {
+    input = parseNativeInput(source.input, "options.input");
+  } else if (env.KIMI_MODEL_CAPABILITIES) {
+    const capabilities = env.KIMI_MODEL_CAPABILITIES.split(",").map((item) => item.trim());
+    if (capabilities.includes("image_in")) input = ["text", "image"];
+  }
+
+  let reasoning = baseModel.reasoning;
+  if (source.reasoning !== undefined) {
+    if (typeof source.reasoning !== "boolean") {
+      throw nativeOptionError("options.reasoning", "expected a boolean");
+    }
+    reasoning = source.reasoning;
+  } else if (env.KIMI_MODEL_CAPABILITIES) {
+    const capabilities = env.KIMI_MODEL_CAPABILITIES.split(",").map((item) => item.trim());
+    if (capabilities.includes("thinking") || capabilities.includes("always_thinking")) {
+      reasoning = true;
+    }
+  }
+
+  let cacheRetention: KimiCacheRetention = "short";
+  if (source.cacheRetention !== undefined) {
+    if (!(KIMI_CACHE_RETENTIONS as readonly unknown[]).includes(source.cacheRetention)) {
+      throw nativeOptionError("options.cacheRetention", 'expected "none", "short", or "long"');
+    }
+    cacheRetention = source.cacheRetention as KimiCacheRetention;
+  } else {
+    const envRetention = env.PI_CACHE_RETENTION?.trim();
+    if ((KIMI_CACHE_RETENTIONS as readonly string[]).includes(envRetention ?? "")) {
+      cacheRetention = envRetention as KimiCacheRetention;
+    }
+  }
+
   return {
-    contextWindow: requirePositiveNumber(
-      model.contextWindow,
-      configPath,
-      `${pointer}/contextWindow`,
-    ),
-    maxTokens: requirePositiveNumber(model.maxTokens, configPath, `${pointer}/maxTokens`),
-    input: requireInputArray(model.input, configPath, `${pointer}/input`),
-    reasoning: requireBoolean(model.reasoning, configPath, `${pointer}/reasoning`),
-    reasoningMap: requireReasoningMap(model.reasoningMap, configPath, `${pointer}/reasoningMap`),
-    thinkingKeep: requireThinkingKeep(model.thinkingKeep, configPath, `${pointer}/thinkingKeep`),
-    generation: requireGeneration(model.generation, configPath, `${pointer}/generation`),
-  };
-}
-
-function validateToolsConfig(
-  raw: unknown,
-  configPath: string,
-  pointer: string,
-): KimiCodeConfig["tools"] {
-  const tools = requireRecord(raw, configPath, pointer);
-  const result = {} as KimiCodeConfig["tools"];
-  for (const name of KIMI_TOOL_NAMES) {
-    const tool = requireRecord(tools[name], configPath, `${pointer}/${name}`);
-    result[name] = {
-      enabled: requireBoolean(tool.enabled, configPath, `${pointer}/${name}/enabled`),
-      default_collapsed: requireBoolean(
-        tool.default_collapsed,
-        configPath,
-        `${pointer}/${name}/default_collapsed`,
-      ),
-    };
-  }
-  return result;
-}
-
-export function validateKimiCodeConfig(
-  raw: unknown,
-  configPath = "<kimi-code-config>",
-): KimiCodeConfig {
-  const config = requireRecord(raw, configPath, "");
-  return {
-    model: validateModelConfig(config.model, configPath, "/model"),
-    tools: validateToolsConfig(config.tools, configPath, "/tools"),
-    uploads: {
-      thresholdBytes: requirePositiveNumber(
-        requireRecord(config.uploads, configPath, "/uploads").thresholdBytes,
-        configPath,
-        "/uploads/thresholdBytes",
-      ),
-    },
-    protocol: requireProtocol(config.protocol, configPath, "/protocol"),
-    region: requireRegionOrNull(config.region, configPath, "/region"),
-  };
-}
-
-function hasPath(config: Record<string, unknown>, path: readonly string[]): boolean {
-  let current: unknown = config;
-  for (const key of path) {
-    if (!isRecord(current) || !Object.hasOwn(current, key)) return false;
-    current = current[key];
-  }
-  return true;
-}
-
-function sourceForPath(
-  layers: Array<{ source: KimiConfigSource; config: Record<string, unknown> }>,
-  path: readonly string[],
-): KimiConfigSource {
-  for (let i = layers.length - 1; i >= 0; i--) {
-    if (hasPath(layers[i].config, path)) return layers[i].source;
-  }
-  return "default";
-}
-
-function buildSources(
-  layers: Array<{ source: KimiConfigSource; config: Record<string, unknown> }>,
-): KimiCodeConfigSources {
-  const tools = {} as KimiCodeConfigSources["tools"];
-  for (const name of KIMI_TOOL_NAMES) {
-    tools[name] = {
-      enabled: sourceForPath(layers, ["tools", name, "enabled"]),
-      default_collapsed: sourceForPath(layers, ["tools", name, "default_collapsed"]),
-    };
-  }
-  return {
+    protocol,
+    region,
+    uploads: { thresholdBytes: uploadThresholdBytes },
     model: {
-      contextWindow: sourceForPath(layers, ["model", "contextWindow"]),
-      maxTokens: sourceForPath(layers, ["model", "maxTokens"]),
-      input: sourceForPath(layers, ["model", "input"]),
-      reasoning: sourceForPath(layers, ["model", "reasoning"]),
-      reasoningMap: sourceForPath(layers, ["model", "reasoningMap"]),
-      thinkingKeep: sourceForPath(layers, ["model", "thinkingKeep"]),
-      generation: {
-        temperature: sourceForPath(layers, ["model", "generation", "temperature"]),
-        topP: sourceForPath(layers, ["model", "generation", "topP"]),
-        maxCompletionTokens: sourceForPath(layers, ["model", "generation", "maxCompletionTokens"]),
-      },
+      ...baseModel,
+      contextWindow,
+      maxTokens,
+      input,
+      reasoning,
+      thinkingKeep,
+      generation,
+      reasoningMap: clone(baseModel.reasoningMap),
     },
-    tools,
-    uploads: { thresholdBytes: sourceForPath(layers, ["uploads", "thresholdBytes"]) },
-    protocol: sourceForPath(layers, ["protocol"]),
-    region: sourceForPath(layers, ["region"]),
+    customHeaders,
+    cacheRetention,
   };
 }
 
-function loadLayers(
-  options: LoadKimiCodeConfigOptions,
-): Array<{ source: KimiConfigSource; config: Record<string, unknown> }> {
-  const layers: Array<{ source: KimiConfigSource; config: Record<string, unknown> }> = [
-    { source: "home", config: readConfigFile(getGlobalKimiCodeConfigPath(options.home)) },
-  ];
-  if (options.includeProject !== false) {
-    layers.push({
-      source: "project",
-      config: readConfigFile(getProjectKimiCodeConfigPath(options.cwd)),
-    });
-  }
-  layers.push(
-    {
-      source: "env",
-      config: envConfigPatch(options.env ?? process.env) as Record<string, unknown>,
-    },
-    { source: "runtime", config: runtimeOverride as Record<string, unknown> },
-  );
-  return layers;
+/** Resolve the default concrete region for new logins and unsigned requests. */
+export function resolveKimiDefaultRegion(
+  config: Pick<KimiNativeConfig, "region">,
+  env: NodeJS.ProcessEnv = process.env,
+): KimiRegion {
+  if (config.region === "mainland-cn" || config.region === "global") return config.region;
+  const envRegion = env.KIMI_CODE_REGION?.trim();
+  if (envRegion === "mainland-cn" || envRegion === "global") return envRegion;
+  return "mainland-cn";
 }
 
-export function loadKimiCodeConfig(
-  options: LoadKimiCodeConfigOptions,
-  overrides?: KimiCodeConfigPatch,
-): KimiCodeConfig {
-  let merged = clone(DEFAULT_KIMI_CODE_CONFIG) as unknown as Record<string, unknown>;
-  for (const layer of loadLayers(options)) {
-    merged = mergeConfigPatch(merged, layer.config);
-  }
-  if (overrides) {
-    merged = mergeConfigPatch(merged, overrides as Record<string, unknown>);
-  }
-  return validateKimiCodeConfig(merged);
+/** An account's explicit login region wins; plugin options/env are fallbacks. */
+export function resolveKimiAccountRegion(
+  auth: { region?: unknown; metadata?: Record<string, unknown> | undefined } | undefined,
+  config: Pick<KimiNativeConfig, "region">,
+  env: NodeJS.ProcessEnv = process.env,
+): KimiRegion {
+  const stored = auth?.region ?? auth?.metadata?.region;
+  if (stored === "mainland-cn" || stored === "global") return stored;
+  return resolveKimiDefaultRegion(config, env);
 }
 
-export function loadKimiCodeConfigSources(
-  options: LoadKimiCodeConfigOptions,
-): KimiCodeConfigSources {
-  return buildSources(loadLayers(options));
+/** Map the plugin's wire protocol to the AI SDK package Magpie loads. */
+export function getKimiSdkPackage(protocol: KimiWireProtocol): string {
+  if (protocol === "anthropic") return "@ai-sdk/anthropic";
+  if (protocol === "responses") return "@ai-sdk/openai";
+  return "@ai-sdk/openai-compatible";
 }
 
-export function ensureKimiCodeConfig(pathOrHome: string): boolean {
-  const path = pathOrHome.endsWith(".json") ? pathOrHome : getGlobalKimiCodeConfigPath(pathOrHome);
-  if (existsSync(path)) return false;
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(DEFAULT_KIMI_CODE_CONFIG, null, 2)}\n`, "utf8");
-  return true;
-}
-
-export function loadProjectKimiCodeConfig(cwd: string): KimiCodeConfig {
-  return validateKimiCodeConfig(
-    mergeConfigPatch(
-      clone(DEFAULT_KIMI_CODE_CONFIG) as unknown as Record<string, unknown>,
-      readConfigFileQuiet(getProjectKimiCodeConfigPath(cwd)),
-    ),
-  );
-}
-
-export function loadHomeKimiCodeConfig(home: string): KimiCodeConfig {
-  return validateKimiCodeConfig(
-    mergeConfigPatch(
-      clone(DEFAULT_KIMI_CODE_CONFIG) as unknown as Record<string, unknown>,
-      readConfigFileQuiet(getGlobalKimiCodeConfigPath(home)),
-    ),
-  );
-}
-
-export function saveProjectKimiCodeConfig(cwd: string, config: KimiCodeConfig): void {
-  saveKimiCodeConfigFile(getProjectKimiCodeConfigPath(cwd), config);
-}
-
-export function saveHomeKimiCodeConfig(home: string, config: KimiCodeConfig): void {
-  saveKimiCodeConfigFile(getGlobalKimiCodeConfigPath(home), config);
-}
-
-function saveKimiCodeConfigFile(path: string, config: KimiCodeConfig): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(validateKimiCodeConfig(config, path), null, 2)}\n`, "utf8");
+/**
+ * Derive the provider base URL from the effective protocol and region without
+ * reading module-load captures, so a hook reload picks up option changes.
+ */
+export function resolveKimiNativeBaseUrl(
+  protocol: KimiWireProtocol,
+  region: KimiRegion,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const explicit = env.KIMI_CODE_BASE_URL || env.KIMI_BASE_URL;
+  if (explicit?.trim()) return explicit.trim().replace(/\/+$/, "");
+  return getDefaultBaseUrl(protocol, region);
 }

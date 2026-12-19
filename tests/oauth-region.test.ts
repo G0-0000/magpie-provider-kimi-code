@@ -8,7 +8,7 @@ import {
   getOAuthHost,
   setKimiRegionOverride,
 } from "../src/constants.ts";
-import { isKimiCredentialRegionValid } from "../src/oauth.ts";
+import { isKimiCredentialRegionValid } from "../src/oauth-core.ts";
 
 describe("applyKimiRegionEnvBridge", () => {
   it("bridges the global region into KIMI_CODE_OAUTH_HOST", () => {
@@ -131,5 +131,64 @@ describe("isKimiCredentialRegionValid", () => {
     assert.equal(await isKimiCredentialRegionValid("tok-1"), true);
     assert.match(requestedUrl ?? "", /\/v1\/me$/);
     assert.equal(authHeader, "Bearer tok-1");
+  });
+
+  it("probes an explicit per-account region unless an env base URL overrides it", async () => {
+    const requestedUrls: string[] = [];
+    globalThis.fetch = async (input) => {
+      requestedUrls.push(String(input));
+      return new Response("{}", { status: 200 });
+    };
+
+    const savedBaseUrls = [process.env.KIMI_CODE_BASE_URL, process.env.KIMI_BASE_URL];
+    delete process.env.KIMI_CODE_BASE_URL;
+    delete process.env.KIMI_BASE_URL;
+    try {
+      assert.equal(await isKimiCredentialRegionValid("tok-global", "global"), true);
+      assert.equal(
+        await isKimiCredentialRegionValid("tok-mainland", { region: "mainland-cn", env: {} }),
+        true,
+      );
+      assert.equal(
+        await isKimiCredentialRegionValid("tok-override", {
+          region: "global",
+          env: { KIMI_CODE_BASE_URL: "https://proxy.example.com/kimi" },
+        }),
+        true,
+      );
+    } finally {
+      const keys = ["KIMI_CODE_BASE_URL", "KIMI_BASE_URL"] as const;
+      keys.forEach((key, index) => {
+        const saved = savedBaseUrls[index];
+        if (saved === undefined) delete process.env[key];
+        else process.env[key] = saved;
+      });
+    }
+
+    assert.deepEqual(requestedUrls, [
+      "https://api.kimi.ai/coding/v1/me",
+      "https://api.kimi.com/coding/v1/me",
+      "https://proxy.example.com/kimi/v1/me",
+    ]);
+  });
+
+  it("propagates caller aborts instead of treating them as a usable network failure", async () => {
+    const controller = new AbortController();
+    globalThis.fetch = async (_input, init) => {
+      const signal = init?.signal;
+      if (!signal) return new Response("{}", { status: 200 });
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      });
+    };
+    setTimeout(() => controller.abort(), 10);
+
+    await assert.rejects(
+      isKimiCredentialRegionValid("tok", { region: "global", signal: controller.signal }),
+      (error: unknown) => {
+        assert.equal(error, controller.signal.reason);
+        return true;
+      },
+    );
   });
 });

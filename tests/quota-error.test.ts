@@ -29,7 +29,7 @@ describe("Kimi quota error classification", () => {
       '429 {"error":{"message":"You have exceeded your current quota","type":"exceeded_current_quota_error"}}';
     const improved = improveKimiErrorMessage(raw);
     assert.match(improved, /hard quota limit/);
-    assert.match(improved, /\/kimi-settings/);
+    assert.match(improved, /magpie quota/);
     assert.match(improved, new RegExp(`Original error: ${raw.slice(0, 20)}`));
   });
 
