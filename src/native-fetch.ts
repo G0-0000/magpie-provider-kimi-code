@@ -545,6 +545,13 @@ export async function createKimiLoader(
       attemptHeaders.delete(KIMI_SESSION_HEADER);
       attemptHeaders.delete("content-length");
       attemptHeaders.delete("host");
+      // Re-apply Kimi identity and configured custom headers on the wire:
+      // Magpie's fetchAs merges incoming params.headers after loader.headers
+      // (host-bfbd4c02bbd9.js:4671-4672), which can overwrite User-Agent with
+      // the gateway's own value (e.g. `magpie/0.1.6801`).
+      for (const [key, value] of Object.entries(headers)) {
+        attemptHeaders.set(key, value);
+      }
       attemptHeaders.set("authorization", `Bearer ${bearer}`);
       if (body !== undefined && !attemptHeaders.has("content-type")) {
         attemptHeaders.set("content-type", "application/json");

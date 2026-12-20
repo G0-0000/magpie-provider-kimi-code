@@ -167,8 +167,9 @@ describe("native Kimi loader", () => {
 
     const response = await nativeFetch("https://api.kimi.com/coding/v1/responses", {
       method: "POST",
-      // Magpie's doFetch merges loader.headers into the request headers before
-      // invoking loader.fetch (host-bfbd4c02bbd9.js:4671).
+      // Magpie's fetchAs applies loader.headers at host-bfbd4c02bbd9.js:4671
+      // and then merges incoming params.headers at :4672, overwriting matching
+      // names such as User-Agent. nativeFetch must re-apply loader headers.
       headers: {
         ...(loader.headers as Record<string, string>),
         "content-type": "application/json",
@@ -205,6 +206,43 @@ describe("native Kimi loader", () => {
     assert.equal(body.max_output_tokens, undefined);
     assert.equal(body.prompt_cache_key, "session-42");
     assert.equal(body.stream, true);
+  });
+
+  it("restores Kimi identity and custom headers when caller headers overwrite loader.headers", async () => {
+    const calls: FetchCall[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return sseResponse();
+    }) as typeof fetch;
+    const config = loadKimiNativeConfig(
+      { protocol: "responses", customHeaders: { "X-Team": "alpha" } },
+      {},
+    );
+    const loader = await createKimiLoader({ config, env: makeEnv(), fetch: fetchImpl }, async () =>
+      makeAccount(),
+    );
+    const loaderHeaders = loader.headers as Record<string, string>;
+
+    await (loader.fetch as typeof fetch)("https://api.kimi.com/coding/v1/responses", {
+      method: "POST",
+      headers: {
+        "user-agent": "magpie/0.1.6801",
+        "x-msh-platform": "other-client",
+        "x-msh-version": "0.0.0",
+        "x-team": "caller",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ model: "kimi-for-coding", input: "hi" }),
+    });
+
+    assert.equal(calls.length, 1);
+    const sentHeaders = new Headers(calls[0]?.init?.headers);
+    assert.equal(sentHeaders.get("user-agent"), KIMI_CODE_USER_AGENT);
+    assert.equal(sentHeaders.get("x-msh-platform"), loaderHeaders["X-Msh-Platform"]);
+    assert.equal(sentHeaders.get("x-msh-version"), loaderHeaders["X-Msh-Version"]);
+    assert.equal(sentHeaders.get("x-msh-device-id"), loaderHeaders["X-Msh-Device-Id"]);
+    assert.equal(sentHeaders.get("x-team"), "alpha");
+    assert.equal(sentHeaders.get("authorization"), "Bearer access-1");
   });
 
   it("keeps explicit output caps, clamps to generation cap, and omits window-seeded caps", async () => {
