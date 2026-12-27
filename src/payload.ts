@@ -1104,7 +1104,9 @@ export async function applyKimiPayloadMutations(
     } else if (
       ctx.api === "openai-completions" &&
       ctx.modelConfig.supportsThinkingType !== "no" &&
-      !extraBodyHadThinking
+      !extraBodyHadThinking &&
+      isRecord(payload.thinking) &&
+      payload.thinking.type === "disabled"
     ) {
       // Strip any unrequested thinking: { type: "disabled" } toggle when
       // reasoning is omitted so always-thinking models don't 400 pre-discovery

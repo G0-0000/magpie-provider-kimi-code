@@ -650,31 +650,88 @@ describe("native Kimi loader", () => {
     assert.equal(globalCalls.length, 0);
   });
 
-  it("does not refresh or mark sign-in expired on model-window 401 context overflow", async () => {
+  it("does not refresh and marks sign-in kept on non-auth 401s across oauth and api-key accounts", async () => {
     const env = makeEnv();
     const globalCalls = stubGlobalFetch(() => {
-      throw new Error("token endpoint must not be called for context overflow 401");
+      throw new Error("token endpoint must not be called for non-auth 401");
     });
-    const fetchImpl = (async () =>
-      jsonResponse(
-        { error: { message: "k3-256k supports only 256K context" } },
-        401,
-      )) as typeof fetch;
+    let callCount = 0;
+    const fetchImpl = (async () => {
+      callCount++;
+      return callCount === 1
+        ? jsonResponse({ error: { message: "k3-256k supports only 256K context" } }, 401)
+        : jsonResponse(
+            { error: { message: "Current plan supports only kimi-k3 up to 256K context" } },
+            401,
+          );
+    }) as typeof fetch;
+
+    const config = loadKimiNativeConfig({}, {});
+    const oauthLoader = await createKimiLoader({ config, env, fetch: fetchImpl }, async () =>
+      makeAccount(),
+    );
+    const overflow = await (oauthLoader.fetch as typeof fetch)(
+      "https://api.kimi.com/coding/v1/responses",
+      {
+        method: "POST",
+        body: JSON.stringify({ model: "k3-256k", input: "hi" }),
+      },
+    );
+    assert.equal(overflow.status, 401);
+    assert.equal(overflow.headers.get(MAGPIE_SIGN_IN_HEADER), "kept");
+    assert.match(await overflow.text(), /not an authentication failure/);
+
+    const apiLoader = await createKimiLoader({ config, env, fetch: fetchImpl }, async () => ({
+      type: "api",
+      key: "sk-kimi-test",
+    }));
+    const membership = await (apiLoader.fetch as typeof fetch)(
+      "https://api.kimi.com/coding/v1/responses",
+      {
+        method: "POST",
+        body: JSON.stringify({ model: "k3", input: "hi" }),
+      },
+    );
+    assert.equal(membership.status, 401);
+    assert.equal(membership.headers.get(MAGPIE_SIGN_IN_HEADER), "kept");
+    assert.match(await membership.text(), /Current plan supports only/);
+    assert.equal(globalCalls.length, 0);
+  });
+
+  it("marks sign-in kept instead of expired when a retry after refresh returns a non-auth 401", async () => {
+    const env = makeEnv();
+    stubGlobalFetch(() =>
+      jsonResponse({
+        access_token: "fresh-access",
+        refresh_token: "fresh-refresh",
+        expires_in: 900,
+      }),
+    );
+    let modelRequests = 0;
+    const fetchImpl = (async () => {
+      modelRequests++;
+      if (modelRequests === 1) {
+        return jsonResponse({ error: { type: "invalid_authentication_error" } }, 401);
+      }
+      return jsonResponse({ error: { message: "k3-256k supports only 256K context" } }, 401);
+    }) as typeof fetch;
 
     const config = loadKimiNativeConfig({}, {});
     const loader = await createKimiLoader({ config, env, fetch: fetchImpl }, async () =>
       makeAccount(),
     );
-    const nativeFetch = loader.fetch as typeof fetch;
+    const response = await (loader.fetch as typeof fetch)(
+      "https://api.kimi.com/coding/v1/responses",
+      {
+        method: "POST",
+        body: JSON.stringify({ model: "k3-256k", input: "hi" }),
+      },
+    );
 
-    const response = await nativeFetch("https://api.kimi.com/coding/v1/responses", {
-      method: "POST",
-      body: JSON.stringify({ model: "k3-256k", input: "hi" }),
-    });
+    assert.equal(modelRequests, 2);
     assert.equal(response.status, 401);
-    assert.equal(response.headers.get(MAGPIE_SIGN_IN_HEADER), null);
+    assert.equal(response.headers.get(MAGPIE_SIGN_IN_HEADER), "kept");
     assert.match(await response.text(), /not an authentication failure/);
-    assert.equal(globalCalls.length, 0);
   });
 
   it("uploads large inline media to the account-region /files endpoint and rewrites to ms://", async () => {

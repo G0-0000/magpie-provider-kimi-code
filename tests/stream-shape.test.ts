@@ -970,13 +970,12 @@ describe("shapeKimiError + wrapKimiResponse: hard vs transient quota errors", ()
     error: { message: "Too many requests, slow down", type: "rate_limit_error" },
   });
 
-  it("rewrites hard-quota 429s from numeric status or status line without setting signIn", () => {
+  it("rewrites hard-quota 429s from numeric status or status line", () => {
     for (const status of [429, "429", "429 Too Many Requests"]) {
       const shaped = shapeKimiError(status, hardQuotaBody);
       assert.match(shaped.message, /hard quota limit/);
       assert.match(shaped.message, /magpie quota/);
       assert.ok(shaped.message.includes(hardQuotaBody));
-      assert.equal(shaped.signIn, undefined);
     }
   });
 
@@ -992,25 +991,21 @@ describe("shapeKimiError + wrapKimiResponse: hard vs transient quota errors", ()
     assert.deepEqual(shapeKimiError(403, membership), { message: membership });
   });
 
-  it("marks 401s as signIn expired without altering the vendor body", () => {
+  it("leaves auth 401 bodies untouched", () => {
     const body = '{"error":{"type":"invalid_authentication_error","message":"invalid key"}}';
-    assert.deepEqual(shapeKimiError(401, body), { message: body, signIn: "expired" });
+    assert.deepEqual(shapeKimiError(401, body), { message: body });
   });
 
-  it("rewrites 403 usage-limit errors as hard quota and keeps overflow 401s out of signIn expired", () => {
+  it("rewrites 403 usage-limit errors as hard quota and 401 model-window errors as overflow", () => {
     const usageLimit = JSON.stringify({
       error: { message: "You've reached your weekly usage limit" },
     });
-    const quota = shapeKimiError(403, usageLimit);
-    assert.match(quota.message, /hard quota limit/);
-    assert.equal(quota.signIn, undefined);
+    assert.match(shapeKimiError(403, usageLimit).message, /hard quota limit/);
 
     const overflow = JSON.stringify({
       error: { message: "k3-256k supports only 256K context" },
     });
-    const shaped = shapeKimiError(401, overflow);
-    assert.match(shaped.message, /not an authentication failure/);
-    assert.equal(shaped.signIn, undefined);
+    assert.match(shapeKimiError(401, overflow).message, /not an authentication failure/);
   });
 
   it("rewrites JSON hard-quota 429 response bodies while preserving status and vendor error fields", async () => {

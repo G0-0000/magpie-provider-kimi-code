@@ -420,7 +420,7 @@ function copyRequestInit(
 
 function markSignIn(
   response: Response,
-  signIn: "expired" | "renewed",
+  signIn: "expired" | "kept" | "renewed",
   body?: BodyInit | null,
 ): Response {
   const headers = new Headers(response.headers);
@@ -586,43 +586,58 @@ export async function createKimiLoader(
     }
 
     let response = await send(bearer);
-    if (response.status === 401 && currentAuth.type === "oauth" && currentAuth.refresh) {
+    if (response.status === 401) {
       // Reading the 401 body consumes and locks the original stream; any path
       // that does not replace `response` must wrap a fresh body stream.
-      const expiredBody = await response.text().catch(() => "");
-      const expiredResponse = (): Response =>
-        new Response(expiredBody, {
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
+      const errorBody = await response.text().catch(() => "");
+      const rebuildError = (
+        target: Response,
+        bodyText: string,
+        signIn?: "expired" | "kept" | "renewed",
+      ): Response => {
+        const rebuilt = new Response(bodyText, {
+          status: target.status,
+          statusText: target.statusText,
+          headers: target.headers,
         });
+        return signIn ? markSignIn(rebuilt, signIn) : rebuilt;
+      };
       // Non-auth 401s (model context overflow #7269, membership permission)
-      // must not trigger OAuth refresh or mark sign-in expired.
-      if (!isKimiAuthErrorMessage(`${response.status} ${expiredBody}`)) {
-        return wrapKimiResponse(expiredResponse());
+      // must not trigger OAuth refresh or let Magpie treat them as a login lapse.
+      if (!isKimiAuthErrorMessage(`${response.status} ${errorBody}`)) {
+        return wrapKimiResponse(rebuildError(response, errorBody, "kept"));
       }
-      try {
-        const refreshed = await refreshKimiAccountTokens(runtime, currentAuth, {
-          signal: request.signal,
-        });
-        if (refreshed) {
-          adoptRefreshedAuth(refreshed);
-          response = await send(refreshed.access);
-          return wrapKimiResponse(
-            markSignIn(response, response.status === 401 ? "expired" : "renewed"),
+      if (currentAuth.type === "oauth" && currentAuth.refresh) {
+        try {
+          const refreshed = await refreshKimiAccountTokens(runtime, currentAuth, {
+            signal: request.signal,
+          });
+          if (refreshed) {
+            adoptRefreshedAuth(refreshed);
+            response = await send(refreshed.access);
+            if (response.status === 401) {
+              const retryBody = await response.text().catch(() => "");
+              const retrySignIn = isKimiAuthErrorMessage(`${response.status} ${retryBody}`)
+                ? "expired"
+                : "kept";
+              return wrapKimiResponse(rebuildError(response, retryBody, retrySignIn));
+            }
+            return wrapKimiResponse(markSignIn(response, "renewed"));
+          }
+          response = rebuildError(response, errorBody);
+        } catch (error) {
+          if (request.signal?.aborted) throw request.signal.reason;
+          if (isSignInExpiredError(error)) {
+            return wrapKimiResponse(rebuildError(response, errorBody, "expired"));
+          }
+          runtime.log?.(
+            "warn",
+            `Kimi token refresh after 401 failed: ${error instanceof Error ? error.message : String(error)}`,
           );
+          response = rebuildError(response, errorBody);
         }
-        response = expiredResponse();
-      } catch (error) {
-        if (request.signal?.aborted) throw request.signal.reason;
-        if (isSignInExpiredError(error)) {
-          return wrapKimiResponse(markSignIn(expiredResponse(), "expired"));
-        }
-        runtime.log?.(
-          "warn",
-          `Kimi token refresh after 401 failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        response = expiredResponse();
+      } else {
+        response = rebuildError(response, errorBody);
       }
     }
     return wrapKimiResponse(response);

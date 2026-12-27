@@ -261,6 +261,25 @@ describe("buildKimiThinkingLevelMap + MODEL_COST", () => {
     assert.equal(getDefaultKimiModelDisplayName("k3.1-pro"), "Kimi K3.1 Pro");
     assert.equal(getDefaultKimiModelDisplayName("k3.1-pro-highspeed"), "Kimi K3.1 Pro Highspeed");
     assert.equal(getDefaultKimiModelDisplayName("k3.2-flash"), "Kimi K3.2 Flash");
+
+    const built = buildKimiProviderModels(
+      {
+        modelCatalogVersion: KIMI_MODEL_CATALOG_VERSION,
+        modelCatalog: {
+          "k3.1-pro-highspeed": {
+            wireModelId: "k3.1-pro-highspeed",
+            modelDisplay: "Kimi K3.1 Pro High Speed",
+            contextLength: 262_144,
+          },
+        },
+      },
+      { env: {} },
+    );
+    assert.deepEqual(built["k3.1-pro-highspeed"]?.cost, {
+      input: 4,
+      output: 20,
+      cache: { read: 0.2, write: 4 },
+    });
   });
 });
 

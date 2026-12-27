@@ -1545,7 +1545,11 @@ describe("openai-responses payload", () => {
                   properties: { anyField: true, neverField: false },
                   $defs: { Wildcard: true },
                   definitions: {
-                    Nested: { type: "object", properties: { ok: true, drop: false } },
+                    Nested: {
+                      type: "object",
+                      required: ["drop"],
+                      properties: { ok: true, drop: false },
+                    },
                   },
                 },
               },
@@ -1563,18 +1567,68 @@ describe("openai-responses payload", () => {
     assert.deepEqual(params.properties, { anyField: {} });
     assert.deepEqual(params.required, ["anyField"]);
     assert.deepEqual((params.$defs as JsonRecord).Wildcard, {});
-    assert.deepEqual(((params.definitions as JsonRecord).Nested as JsonRecord).properties, {
-      ok: {},
-    });
+    const nested = (params.definitions as JsonRecord).Nested as JsonRecord;
+    assert.deepEqual(nested.properties, { ok: {} });
+    assert.equal("required" in nested, false);
   });
 
-  it("strips unrequested thinking disable on openai-completions while keeping extra_body.thinking", async () => {
+  it("dedups oversized mid-convo system.tools schemas with $defs", async () => {
+    const repeatedSubSchema = {
+      type: "object",
+      description: "x".repeat(400),
+      properties: {
+        a: { type: "string", description: "y".repeat(200) },
+        b: { type: "number", description: "z".repeat(200) },
+      },
+    };
+    const properties: JsonRecord = {};
+    for (let i = 0; i < 20; i++) {
+      properties[`field_${i}`] = structuredClone(repeatedSubSchema);
+    }
+    const payload: JsonRecord = {
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "system",
+          content: "new tool",
+          tools: [
+            {
+              type: "function",
+              function: {
+                name: "big_dynamic",
+                parameters: { type: "object", properties },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const beforeSize = JSON.stringify(payload.messages).length;
+    assert.ok(beforeSize > 15_000);
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-completions" }));
+
+    const sysMsg = (payload.messages as JsonRecord[])[1];
+    const params = ((sysMsg.tools as JsonRecord[])[0].function as JsonRecord)
+      .parameters as JsonRecord;
+    assert.ok(params.$defs && Object.keys(params.$defs as JsonRecord).length > 0);
+    assert.ok(JSON.stringify(payload.messages).length < beforeSize);
+  });
+
+  it("strips unrequested thinking disable on openai-completions while keeping enabled and extra_body.thinking", async () => {
     const implicit: JsonRecord = {
       messages: [{ role: "user", content: "hi" }],
       thinking: { type: "disabled" },
     };
     await applyKimiPayloadMutations(implicit, baseCtx({ api: "openai-completions" }));
     assert.equal(implicit.thinking, undefined);
+
+    const enabled: JsonRecord = {
+      messages: [{ role: "user", content: "hi" }],
+      thinking: { type: "enabled" },
+    };
+    await applyKimiPayloadMutations(enabled, baseCtx({ api: "openai-completions" }));
+    assert.deepEqual(enabled.thinking, { type: "enabled" });
 
     const explicit: JsonRecord = {
       messages: [{ role: "user", content: "hi" }],

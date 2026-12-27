@@ -6,15 +6,13 @@
 // improveKimiErrorMessage without changing status or dropping vendor fields.
 // Token refresh and 401 recovery belong to the entry slice, not this module.
 
-import { improveKimiErrorMessage, isKimiAuthErrorMessage } from "./errors.ts";
+import { improveKimiErrorMessage } from "./errors.ts";
 
 const EMPTY_RESPONSE_PREFIX = "(Empty response:";
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 
 export interface KimiShapedError {
   message: string;
-  /** Present only when the HTTP status itself requires re-authentication. */
-  signIn?: "expired";
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -30,14 +28,14 @@ function safeStringify(value: unknown): string {
 }
 
 /**
- * Shape a non-2xx upstream failure into `{ message, signIn? }`.
+ * Shape a non-2xx upstream failure into `{ message }`.
  *
  * `status` must be the numeric HTTP status (`response.status`) or a status
  * line that includes the numeric code (e.g. `"429 Too Many Requests"`), so
- * `isKimiQuotaExhaustedMessage` can see the 429 marker even when the vendor
+ * `isKimiQuotaExhaustedMessage` can see the 429/403 marker even when the vendor
  * JSON body omits it. Transient 429s and unrelated errors return the vendor
- * body unchanged; hard-quota 429s return the actionable rewrite (which embeds
- * the original status + body under `Original error:`).
+ * body unchanged; hard-quota and context-overflow errors return the actionable
+ * rewrite (which embeds the original status + body under `Original error:`).
  */
 export function shapeKimiError(
   status: number | string | undefined,
@@ -59,11 +57,8 @@ export function shapeKimiError(
         : "";
   const combined = statusLine ? `${statusLine} ${rawBody}` : rawBody;
   const improved = improveKimiErrorMessage(combined);
-  const unauthorized =
-    (status === 401 || /^401(?:\s|$)/.test(statusLine)) && isKimiAuthErrorMessage(combined);
   return {
     message: improved === combined ? rawBody : improved,
-    ...(unauthorized ? { signIn: "expired" as const } : {}),
   };
 }
 
