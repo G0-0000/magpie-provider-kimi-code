@@ -7,8 +7,10 @@ import { afterEach, describe, it } from "node:test";
 import {
   buildKimiAuthUsage,
   fetchUsageWindows,
+  formatKimiUserInfo,
   parseKimiBoosterWallet,
   parseKimiQuotaWindows,
+  parseKimiUserInfo,
 } from "../src/usage-core.ts";
 
 const NOW = new Date("2026-12-20T00:00:00Z");
@@ -172,6 +174,58 @@ describe("buildKimiAuthUsage", () => {
       balance: { type: "BOOSTER", amount: "1", amountLeft: "1" },
     });
     assert.equal(wallet?.balanceCents, 1n);
+    assert.equal(
+      parseKimiBoosterWallet({
+        balance: { type: "BOOSTER", amount: "0", amountLeft: "0" },
+      }),
+      null,
+    );
+    assert.equal(
+      parseKimiBoosterWallet({
+        balance: { type: "BOOSTER", amount: "100", amountLeft: "0" },
+      })?.balanceCents,
+      0n,
+    );
+  });
+
+  it("rounds quota percentages, renders past resets as Reset, always shows monthly breakdown, and shows goods_version", () => {
+    const usage = buildKimiAuthUsage(
+      {
+        usages: {
+          limit_5h: { used_ratio: 0.041, reset_time: "2026-12-19T23:00:00Z" },
+          limit_month_total: { used_ratio: 0.144, reset_time: "2026-12-20T00:00:00Z" },
+        },
+      },
+      null,
+      { now: NOW, timeZone: "UTC" },
+    );
+
+    const [fiveHour, monthly] = usage.windows;
+    assert.match(fiveHour?.display ?? "", /4% used\nReset$/);
+    assert.match(monthly?.display ?? "", /14% used\nReset\nkimi 14% · code 0%$/);
+
+    const split = buildKimiAuthUsage(
+      {
+        usages: {
+          limit_month_total: { used_ratio: 0.144 },
+          limit_month_code: { used_ratio: 0.066 },
+        },
+      },
+      null,
+      { now: NOW, timeZone: "UTC" },
+    );
+    assert.match(split.windows[0]?.display ?? "", /kimi 8% · code 7%$/);
+
+    const v1 = parseKimiUserInfo({
+      user_id: "u_1",
+      nickname: "alice",
+      user_level: 27,
+      user_level_name: " Allegro ",
+      goods_version: 1,
+    });
+    assert.equal(v1 ? formatKimiUserInfo(v1) : "", "alice · Allegro (Lv 27, v1)");
+    const v2Only = parseKimiUserInfo({ user_id: "u_2", goods_version: 2 });
+    assert.equal(v2Only ? formatKimiUserInfo(v2Only) : "", "u_2 · plan v2");
   });
 });
 

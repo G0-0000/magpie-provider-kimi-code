@@ -9,6 +9,7 @@ import {
   type KimiNativeConfig,
 } from "./config.ts";
 import { asciiHeaderValue, getKimiProviderHeaders } from "./device.ts";
+import { isKimiAuthErrorMessage } from "./errors.ts";
 import {
   discoverKimiModelMetadata,
   getKimiModelMetadata,
@@ -595,6 +596,11 @@ export async function createKimiLoader(
           statusText: response.statusText,
           headers: response.headers,
         });
+      // Non-auth 401s (model context overflow #7269, membership permission)
+      // must not trigger OAuth refresh or mark sign-in expired.
+      if (!isKimiAuthErrorMessage(`${response.status} ${expiredBody}`)) {
+        return wrapKimiResponse(expiredResponse());
+      }
       try {
         const refreshed = await refreshKimiAccountTokens(runtime, currentAuth, {
           signal: request.signal,

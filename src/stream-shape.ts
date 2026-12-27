@@ -6,7 +6,7 @@
 // improveKimiErrorMessage without changing status or dropping vendor fields.
 // Token refresh and 401 recovery belong to the entry slice, not this module.
 
-import { improveKimiErrorMessage } from "./errors.ts";
+import { improveKimiErrorMessage, isKimiAuthErrorMessage } from "./errors.ts";
 
 const EMPTY_RESPONSE_PREFIX = "(Empty response:";
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
@@ -59,7 +59,8 @@ export function shapeKimiError(
         : "";
   const combined = statusLine ? `${statusLine} ${rawBody}` : rawBody;
   const improved = improveKimiErrorMessage(combined);
-  const unauthorized = status === 401 || /^401(?:\s|$)/.test(statusLine);
+  const unauthorized =
+    (status === 401 || /^401(?:\s|$)/.test(statusLine)) && isKimiAuthErrorMessage(combined);
   return {
     message: improved === combined ? rawBody : improved,
     ...(unauthorized ? { signIn: "expired" as const } : {}),

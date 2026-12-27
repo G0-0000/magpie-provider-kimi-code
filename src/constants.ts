@@ -138,7 +138,7 @@ export function getDefaultBaseUrl(
 
 export const DEFAULT_BASE_URL = getDefaultBaseUrl(ENV_KIMI_CODE_PROTOCOL);
 
-export const PROVIDER_VERSION = "0.6.14";
+export const PROVIDER_VERSION = "0.6.16";
 
 // Official Kimi Code CLI identity reused on the wire (UA + X-Msh headers).
 export const KIMI_CODE_CLI_VERSION = "2.8.1";

@@ -997,6 +997,22 @@ describe("shapeKimiError + wrapKimiResponse: hard vs transient quota errors", ()
     assert.deepEqual(shapeKimiError(401, body), { message: body, signIn: "expired" });
   });
 
+  it("rewrites 403 usage-limit errors as hard quota and keeps overflow 401s out of signIn expired", () => {
+    const usageLimit = JSON.stringify({
+      error: { message: "You've reached your weekly usage limit" },
+    });
+    const quota = shapeKimiError(403, usageLimit);
+    assert.match(quota.message, /hard quota limit/);
+    assert.equal(quota.signIn, undefined);
+
+    const overflow = JSON.stringify({
+      error: { message: "k3-256k supports only 256K context" },
+    });
+    const shaped = shapeKimiError(401, overflow);
+    assert.match(shaped.message, /not an authentication failure/);
+    assert.equal(shaped.signIn, undefined);
+  });
+
   it("rewrites JSON hard-quota 429 response bodies while preserving status and vendor error fields", async () => {
     const wrapped = wrapKimiResponse(
       new Response(hardQuotaBody, {

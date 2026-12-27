@@ -59,7 +59,17 @@ export type KimiOAuthCredentials = {
 export const KIMI_CODING_MODEL_ID = "kimi-for-coding";
 export const KIMI_CODING_HIGHSPEED_MODEL_ID = "kimi-for-coding-highspeed";
 export const KIMI_K3_MODEL_ID = "k3";
+export const KIMI_K3_256K_MODEL_ID = "k3-256k";
+export const KIMI_K3_1_PRO_MODEL_ID = "k3.1-pro";
+export const KIMI_K3_1_PRO_HIGHSPEED_MODEL_ID = "k3.1-pro-highspeed";
+export const KIMI_K3_2_FLASH_MODEL_ID = "k3.2-flash";
 export const KIMI_MODEL_CATALOG_VERSION = 1;
+
+// K3 and its point releases (k3.1-pro, k3.2-flash, kimi-k3.1-pro, …).
+// Matches pi-ai's isKimiK3FamilyId, plus the unprefixed ids /models returns.
+export function isKimiK3FamilyModel(modelId: string): boolean {
+  return /^(?:kimi-)?k3(?:[.-]|$)/.test(modelId);
+}
 
 export const DEFAULT_KIMI_DISCOVERY_TIMEOUT_MS = 2500;
 
@@ -94,30 +104,48 @@ export interface KimiModelCost {
   cacheWrite: number;
 }
 
-// Pricing per million tokens in USD.
+// Pricing per million tokens in USD (cacheWrite follows the repo convention of matching input).
 // Sources: https://www.kimi.com/resources/kimi-k2-7-code-pricing
 //          https://www.kimi.com/resources/kimi-k3-pricing
+//          pi-ai kimi-coding.json
 export const MODEL_COST = {
   standard: { input: 0.95, output: 4, cacheRead: 0.19, cacheWrite: 0.95 },
   highSpeed: { input: 1.9, output: 8, cacheRead: 0.38, cacheWrite: 1.9 },
   k3: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3 },
+  k3_1Pro: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
+  k3_1ProHighSpeed: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 },
   unknown: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 } as const satisfies Record<string, KimiModelCost>;
 
 export function resolveKimiModelCost(modelId: string, modelDisplay?: string): KimiModelCost {
-  if (modelId === KIMI_K3_MODEL_ID) return { ...MODEL_COST.k3 };
+  if (modelId === KIMI_K3_MODEL_ID || modelId === KIMI_K3_256K_MODEL_ID) {
+    return { ...MODEL_COST.k3 };
+  }
+  if (modelId === KIMI_K3_1_PRO_MODEL_ID) return { ...MODEL_COST.k3_1Pro };
+  if (modelId === KIMI_K3_1_PRO_HIGHSPEED_MODEL_ID) return { ...MODEL_COST.k3_1ProHighSpeed };
+  if (modelId === KIMI_K3_2_FLASH_MODEL_ID) return { ...MODEL_COST.unknown };
   if (modelId === KIMI_CODING_MODEL_ID) return { ...MODEL_COST.standard };
-  if (modelId === KIMI_CODING_HIGHSPEED_MODEL_ID || /high\s*speed/i.test(modelDisplay ?? "")) {
+  if (
+    modelId === KIMI_CODING_HIGHSPEED_MODEL_ID ||
+    (!isKimiK3FamilyModel(modelId) && /high\s*speed/i.test(modelDisplay ?? ""))
+  ) {
     return { ...MODEL_COST.highSpeed };
   }
   return { ...MODEL_COST.unknown };
 }
 
+const KIMI_MODEL_DISPLAY_NAMES: Record<string, string> = {
+  [KIMI_CODING_MODEL_ID]: "Kimi for Coding",
+  [KIMI_CODING_HIGHSPEED_MODEL_ID]: "Kimi for Coding High Speed",
+  [KIMI_K3_MODEL_ID]: "Kimi K3",
+  [KIMI_K3_256K_MODEL_ID]: "Kimi K3-256K",
+  [KIMI_K3_1_PRO_MODEL_ID]: "Kimi K3.1 Pro",
+  [KIMI_K3_1_PRO_HIGHSPEED_MODEL_ID]: "Kimi K3.1 Pro Highspeed",
+  [KIMI_K3_2_FLASH_MODEL_ID]: "Kimi K3.2 Flash",
+};
+
 export function getDefaultKimiModelDisplayName(modelId: string): string {
-  if (modelId === KIMI_K3_MODEL_ID) return "Kimi K3";
-  if (modelId === KIMI_CODING_HIGHSPEED_MODEL_ID) return "Kimi for Coding High Speed";
-  if (modelId === KIMI_CODING_MODEL_ID) return "Kimi for Coding";
-  return modelId;
+  return KIMI_MODEL_DISPLAY_NAMES[modelId] ?? modelId;
 }
 
 // Policy: a model's output cap tracks its context window unless the user

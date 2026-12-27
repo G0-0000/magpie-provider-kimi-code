@@ -12,7 +12,9 @@ import {
   buildThinkingLevelMap,
   catalogModelIds,
   discoverKimiModelMetadata,
+  getDefaultKimiModelDisplayName,
   hasKimiModelMetadata,
+  isKimiK3FamilyModel,
   resolveKimiModelCost,
 } from "../src/models-core.ts";
 
@@ -233,6 +235,32 @@ describe("buildKimiThinkingLevelMap + MODEL_COST", () => {
     const cost = resolveKimiModelCost("k3");
     cost.input = 999;
     assert.equal(MODEL_COST.k3.input, 3);
+  });
+
+  it("resolves K3-family ids, display names, and pricing", () => {
+    assert.equal(isKimiK3FamilyModel("k3"), true);
+    assert.equal(isKimiK3FamilyModel("k3-256k"), true);
+    assert.equal(isKimiK3FamilyModel("k3.1-pro"), true);
+    assert.equal(isKimiK3FamilyModel("kimi-k3.2-flash"), true);
+    assert.equal(isKimiK3FamilyModel("kimi-for-coding"), false);
+
+    assert.deepEqual(resolveKimiModelCost("k3-256k"), MODEL_COST.k3);
+    assert.deepEqual(resolveKimiModelCost("k3.1-pro"), MODEL_COST.k3_1Pro);
+    assert.deepEqual(resolveKimiModelCost("k3.1-pro-highspeed"), MODEL_COST.k3_1ProHighSpeed);
+    assert.deepEqual(resolveKimiModelCost("k3.2-flash"), MODEL_COST.unknown);
+    assert.deepEqual(
+      resolveKimiModelCost("k3.9-future", "Kimi K3.9 High Speed"),
+      MODEL_COST.unknown,
+    );
+    assert.deepEqual(
+      resolveKimiModelCost("kimi-future", "Kimi Future High Speed"),
+      MODEL_COST.highSpeed,
+    );
+
+    assert.equal(getDefaultKimiModelDisplayName("k3-256k"), "Kimi K3-256K");
+    assert.equal(getDefaultKimiModelDisplayName("k3.1-pro"), "Kimi K3.1 Pro");
+    assert.equal(getDefaultKimiModelDisplayName("k3.1-pro-highspeed"), "Kimi K3.1 Pro Highspeed");
+    assert.equal(getDefaultKimiModelDisplayName("k3.2-flash"), "Kimi K3.2 Flash");
   });
 });
 

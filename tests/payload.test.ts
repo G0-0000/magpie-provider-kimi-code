@@ -1526,6 +1526,63 @@ describe("openai-responses payload", () => {
     const properties = parameters.properties as Record<string, JsonRecord>;
     assert.equal(properties.mode.type, "string");
   });
+
+  it("normalizes boolean JSON schemas in properties, $defs, definitions, and mid-convo system tools", async () => {
+    const payload: JsonRecord = {
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "system",
+          content: "new tool",
+          tools: [
+            {
+              type: "function",
+              function: {
+                name: "dynamic",
+                parameters: {
+                  type: "object",
+                  required: ["anyField", "neverField"],
+                  properties: { anyField: true, neverField: false },
+                  $defs: { Wildcard: true },
+                  definitions: {
+                    Nested: { type: "object", properties: { ok: true, drop: false } },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-completions" }));
+
+    const sysMsg = (payload.messages as JsonRecord[])[1];
+    const params = ((sysMsg.tools as JsonRecord[])[0].function as JsonRecord)
+      .parameters as JsonRecord;
+    assert.deepEqual(params.properties, { anyField: {} });
+    assert.deepEqual(params.required, ["anyField"]);
+    assert.deepEqual((params.$defs as JsonRecord).Wildcard, {});
+    assert.deepEqual(((params.definitions as JsonRecord).Nested as JsonRecord).properties, {
+      ok: {},
+    });
+  });
+
+  it("strips unrequested thinking disable on openai-completions while keeping extra_body.thinking", async () => {
+    const implicit: JsonRecord = {
+      messages: [{ role: "user", content: "hi" }],
+      thinking: { type: "disabled" },
+    };
+    await applyKimiPayloadMutations(implicit, baseCtx({ api: "openai-completions" }));
+    assert.equal(implicit.thinking, undefined);
+
+    const explicit: JsonRecord = {
+      messages: [{ role: "user", content: "hi" }],
+      extra_body: { thinking: { type: "disabled" } },
+    };
+    await applyKimiPayloadMutations(explicit, baseCtx({ api: "openai-completions" }));
+    assert.deepEqual(explicit.thinking, { type: "disabled" });
+  });
 });
 
 describe("uploadKimiFile", () => {

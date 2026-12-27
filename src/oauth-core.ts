@@ -26,6 +26,7 @@ import {
   normalizeKimiBaseV1,
 } from "./constants.ts";
 import { getCommonHeaders } from "./device.ts";
+import { isKimiAuthErrorMessage } from "./errors.ts";
 import { type KimiOAuthExtras, discoverKimiModelMetadata } from "./models-core.ts";
 
 // =============================================================================
@@ -781,23 +782,4 @@ export function getKimiApiKey(credentials: KimiTokenSet): string {
   return credentials.access;
 }
 
-export function isKimiAuthErrorMessage(message: unknown): boolean {
-  const text = String(message ?? "").toLowerCase();
-  const isMembershipPermissionError =
-    text.includes("current subscription does not have access to k3") ||
-    text.includes("current plan supports only kimi-k3 up to 256k context") ||
-    text.includes("current subscription does not have access to kimi-for-coding-highspeed");
-  if (isMembershipPermissionError) return false;
-  return (
-    /\b401\b/.test(text) ||
-    text.includes("unauthorized") ||
-    text.includes("incorrect api key") ||
-    text.includes("invalid api key") ||
-    // Kimi's production 401 body: "The API Key appears to be invalid or may
-    // have expired..." with type "invalid_authentication_error". Neither
-    // contains the substrings above, so without these the digit fallback is
-    // the only match and vanishes when a transport strips the status prefix.
-    text.includes("api key appears to be invalid") ||
-    text.includes("invalid_authentication_error")
-  );
-}
+export { isKimiAuthErrorMessage };

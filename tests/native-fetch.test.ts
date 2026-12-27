@@ -650,6 +650,33 @@ describe("native Kimi loader", () => {
     assert.equal(globalCalls.length, 0);
   });
 
+  it("does not refresh or mark sign-in expired on model-window 401 context overflow", async () => {
+    const env = makeEnv();
+    const globalCalls = stubGlobalFetch(() => {
+      throw new Error("token endpoint must not be called for context overflow 401");
+    });
+    const fetchImpl = (async () =>
+      jsonResponse(
+        { error: { message: "k3-256k supports only 256K context" } },
+        401,
+      )) as typeof fetch;
+
+    const config = loadKimiNativeConfig({}, {});
+    const loader = await createKimiLoader({ config, env, fetch: fetchImpl }, async () =>
+      makeAccount(),
+    );
+    const nativeFetch = loader.fetch as typeof fetch;
+
+    const response = await nativeFetch("https://api.kimi.com/coding/v1/responses", {
+      method: "POST",
+      body: JSON.stringify({ model: "k3-256k", input: "hi" }),
+    });
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get(MAGPIE_SIGN_IN_HEADER), null);
+    assert.match(await response.text(), /not an authentication failure/);
+    assert.equal(globalCalls.length, 0);
+  });
+
   it("uploads large inline media to the account-region /files endpoint and rewrites to ms://", async () => {
     const env = makeEnv();
     const uploads: Array<{
